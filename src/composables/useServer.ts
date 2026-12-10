@@ -10,6 +10,7 @@ export function useServer(
   config: ServerConfig,
   engineExists: () => boolean,
   logs: ReturnType<typeof useLogs>,
+  onStartSuccess?: (path: string) => void,
 ) {
   const { t } = useI18n();
   const serverStatus = ref<ServerStatus | null>(null);
@@ -29,10 +30,12 @@ export function useServer(
     loading.value = true;
     logs.addLog(t("messages.startingService"));
     try {
+      const targetPath = config.path;
       const status = await invoke<ServerStatus>("start_server", {
         config: { ...config },
       });
       serverStatus.value = status;
+      onStartSuccess?.(targetPath);
       logs.addLog(
         t("messages.startComplete", { status: JSON.stringify(status) }),
       );

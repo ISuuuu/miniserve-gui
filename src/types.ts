@@ -15,6 +15,7 @@ export interface ServerConfig {
   download: boolean;
   webdav: boolean;
   proxy: string;
+  path_history: string[];
 }
 
 export interface ServerStatus {

@@ -1,27 +1,84 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   FolderOpenOutline,
+  CloseOutline,
   SettingsOutline,
   LockClosedOutline,
   ImageOutline,
   FlashOutline,
 } from "@vicons/ionicons5";
 import TogglePill from "./TogglePill.vue";
+import { normalizeSharePath, pathDedupKey } from "../composables/useConfig";
 import type { ServerConfig } from "../types";
 
 const { t } = useI18n();
 
-defineProps<{
+const props = defineProps<{
   config: ServerConfig;
   hoveredFeature: string;
 }>();
 
 const emit = defineEmits<{
   "select-path": [];
+  "select-history-path": [path: string];
+  "remove-history-path": [path: string];
   "update:hovered-feature": [feature: string];
 }>();
+
+const showHistory = ref(false);
+const pathInputRef = ref<{ $el?: HTMLElement } | null>(null);
+
+watch(
+  () => props.config.path_history.length,
+  (len) => {
+    if (len === 0) {
+      showHistory.value = false;
+    }
+  }
+);
+
+function openHistory() {
+  if (props.config.path_history.length > 0) {
+    showHistory.value = true;
+  }
+}
+
+function handleClickOutside(e: MouseEvent) {
+  const inputEl = pathInputRef.value?.$el;
+  if (inputEl && e.target instanceof Node && inputEl.contains(e.target)) {
+    return;
+  }
+  showHistory.value = false;
+}
+
+function handleSelectPath() {
+  showHistory.value = false;
+  emit("select-path");
+}
+
+function handleSelectHistory(path: string) {
+  showHistory.value = false;
+  emit("select-history-path", path);
+}
+
+function handleRemoveHistory(path: string) {
+  emit("remove-history-path", path);
+  if (props.config.path_history.length === 0) {
+    showHistory.value = false;
+  }
+}
+
+function isCurrentPath(item: string): boolean {
+  if (!props.config.path) return false;
+  const currentNorm = normalizeSharePath(props.config.path);
+  const itemNorm = normalizeSharePath(item);
+  if (currentNorm && itemNorm) {
+    return pathDedupKey(currentNorm) === pathDedupKey(itemNorm);
+  }
+  return props.config.path === item;
+}
 
 const interfaceOptions = computed(() => [
   { label: t('config.interfaceAll'), value: "::" },
@@ -52,8 +109,55 @@ const featureDescriptions = computed<Record<string, string>>(() => ({
     <div class="form-row">
       <label class="form-label">{{ t('config.sharePath') }}</label>
       <div class="form-control path-row">
-        <n-input :value="config.path" :placeholder="t('config.sharePathPlaceholder')" readonly size="small" style="flex: 1;" />
-        <n-button type="primary" size="small" @click="emit('select-path')">
+        <n-popover
+          v-model:show="showHistory"
+          trigger="manual"
+          placement="bottom-start"
+          :show-arrow="false"
+          :width="268"
+          style="padding: 4px;"
+          @clickoutside="handleClickOutside"
+        >
+          <template #trigger>
+            <n-input
+              ref="pathInputRef"
+              :value="config.path"
+              :placeholder="t('config.sharePathPlaceholder')"
+              readonly
+              size="small"
+              style="flex: 1; min-width: 0;"
+              @click="openHistory"
+              @focus="openHistory"
+              @keydown.esc="showHistory = false"
+              @keydown.tab="showHistory = false"
+            />
+          </template>
+          <div class="path-history-list">
+            <div
+              v-for="item in config.path_history"
+              :key="item"
+              class="path-history-item"
+              :class="{ active: isCurrentPath(item) }"
+              @mousedown.prevent
+              @click="handleSelectHistory(item)"
+            >
+              <span class="path-history-text" :title="item">{{ item }}</span>
+              <n-button
+                quaternary
+                circle
+                size="tiny"
+                :title="t('config.removePathHistory')"
+                @mousedown.prevent
+                @click.stop="handleRemoveHistory(item)"
+              >
+                <template #icon>
+                  <n-icon><CloseOutline /></n-icon>
+                </template>
+              </n-button>
+            </div>
+          </div>
+        </n-popover>
+        <n-button type="primary" size="small" @click="handleSelectPath">
           <template #icon>
             <n-icon><FolderOpenOutline /></n-icon>
           </template>
@@ -264,5 +368,44 @@ const featureDescriptions = computed<Record<string, string>>(() => ({
 .form-control :deep(.n-input-number:hover),
 .form-control :deep(.n-select:hover) {
   transition: all 0.2s ease;
+}
+
+.path-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.path-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--text-main);
+  font-size: 12px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.path-history-item:hover {
+  background: var(--bg-url-item-hover);
+}
+
+.path-history-item.active {
+  background: var(--pill-active-bg);
+  color: var(--primary-color);
+  font-weight: 500;
+}
+
+.path-history-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

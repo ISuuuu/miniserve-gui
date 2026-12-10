@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use crate::state::ServerConfig;
 
+pub const MAX_PATH_HISTORY: usize = 10;
+
 pub const VALID_COLOR_SCHEMES: &[&str] = &[
     "squirrel",
     "archlinux",
@@ -238,4 +240,161 @@ pub fn build_miniserve_args(cfg: &ServerConfig) -> Result<Vec<String>, String> {
     args.push("-v".into());
 
     Ok(args)
+}
+
+fn is_share_root_path(s: &str) -> bool {
+    if s == "/" || s == "\\\\" {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    bytes.len() == 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+/// 规范化分享路径（仅做纯字符串清洗，不访问文件系统）。
+pub fn normalize_share_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['\0', '\r', '\n']) {
+        return None;
+    }
+
+    let mut s = trimmed;
+    while !is_share_root_path(s) && (s.ends_with('/') || s.ends_with('\\')) {
+        s = &s[..s.len() - 1];
+    }
+
+    if s.is_empty() {
+        return None;
+    }
+
+    Some(s.to_string())
+}
+
+fn path_dedup_key(normalized: &str) -> String {
+    #[cfg(windows)]
+    {
+        normalized.replace('/', "\\").to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        normalized.to_string()
+    }
+}
+
+/// 清洗并去重分享路径历史记录，按原顺序保留最多 `MAX_PATH_HISTORY` 条。
+pub fn sanitize_path_history(history: &[String]) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for raw in history {
+        let Some(normalized) = normalize_share_path(raw) else {
+            continue;
+        };
+        let key = path_dedup_key(&normalized);
+        if seen.insert(key) {
+            result.push(normalized);
+            if result.len() >= MAX_PATH_HISTORY {
+                break;
+            }
+        }
+    }
+
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_normalize_share_path_filters_blank_and_control_chars() {
+        assert_eq!(normalize_share_path(""), None);
+        assert_eq!(normalize_share_path("   \t  "), None);
+        assert_eq!(normalize_share_path("C:\\share\0bad"), None);
+        assert_eq!(normalize_share_path("C:\\share\rbad"), None);
+        assert_eq!(normalize_share_path("C:\\share\nbad"), None);
+        assert_eq!(normalize_share_path("\\"), None);
+    }
+
+    #[test]
+    fn test_normalize_share_path_trims_trailing_slashes_and_preserves_roots() {
+        assert_eq!(normalize_share_path("/"), Some("/".to_string()));
+        assert_eq!(normalize_share_path("///"), Some("/".to_string()));
+        assert_eq!(normalize_share_path("C:\\"), Some("C:\\".to_string()));
+        assert_eq!(normalize_share_path("C:/"), Some("C:/".to_string()));
+        assert_eq!(normalize_share_path("C:\\\\"), Some("C:\\".to_string()));
+        assert_eq!(normalize_share_path("\\\\"), Some("\\\\".to_string()));
+        assert_eq!(
+            normalize_share_path("  /var/www/html/  "),
+            Some("/var/www/html".to_string())
+        );
+        assert_eq!(
+            normalize_share_path("  D:\\Share\\Docs\\\\  "),
+            Some("D:\\Share\\Docs".to_string())
+        );
+        assert_eq!(
+            normalize_share_path("\\\\server\\share\\"),
+            Some("\\\\server\\share".to_string())
+        );
+    }
+
+    #[test]
+    fn test_sanitize_path_history_dedup_order_and_limit() {
+        let input = vec![
+            "".to_string(),
+            "   ".to_string(),
+            "C:\\bad\npath".to_string(),
+            "  D:\\Share\\One\\  ".to_string(),
+            "D:\\Share\\Two\\".to_string(),
+            "D:\\Share\\One".to_string(),
+        ];
+        assert_eq!(
+            sanitize_path_history(&input),
+            vec!["D:\\Share\\One".to_string(), "D:\\Share\\Two".to_string()]
+        );
+
+        #[cfg(windows)]
+        {
+            let win_input = vec![
+                "D:/Share/Alpha/".to_string(),
+                "d:\\share\\alpha".to_string(),
+                "C:\\".to_string(),
+                "c:/".to_string(),
+            ];
+            assert_eq!(
+                sanitize_path_history(&win_input),
+                vec!["D:/Share/Alpha".to_string(), "C:\\".to_string()]
+            );
+        }
+
+        let many: Vec<String> = (1..=15)
+            .map(|i| format!("D:\\Folder\\item_{}/", i))
+            .collect();
+        let sanitized = sanitize_path_history(&many);
+        assert_eq!(sanitized.len(), MAX_PATH_HISTORY);
+        assert_eq!(
+            sanitized.first().map(String::as_str),
+            Some("D:\\Folder\\item_1")
+        );
+        assert_eq!(
+            sanitized.last().map(String::as_str),
+            Some("D:\\Folder\\item_10")
+        );
+    }
+
+    #[test]
+    fn test_validate_config_ignores_invalid_path_history() {
+        let existing_dir = tempfile::tempdir().unwrap();
+        let cfg = ServerConfig {
+            path: existing_dir.path().to_string_lossy().to_string(),
+            path_history: vec![
+                "/nonexistent/invalid/history/path_1".to_string(),
+                "Z:\\definitely_missing_history_dir_xyz".to_string(),
+            ],
+            ..ServerConfig::default()
+        };
+        assert!(validate_config(&cfg).is_ok());
+    }
 }

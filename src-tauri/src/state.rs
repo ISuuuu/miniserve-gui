@@ -29,6 +29,8 @@ pub struct ServerConfig {
     pub webdav: bool,
     #[serde(default)]
     pub proxy: String,
+    #[serde(default)]
+    pub path_history: Vec<String>,
 }
 
 impl Default for ServerConfig {
@@ -50,6 +52,7 @@ impl Default for ServerConfig {
             download: false,
             webdav: false,
             proxy: String::new(),
+            path_history: Vec::new(),
         }
     }
 }

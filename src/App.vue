@@ -119,6 +119,7 @@ const serverModule = useServer(
   configModule.config,
   () => !!engineModule.engineStatus.value?.exists,
   logsModule,
+  (path) => configModule.addPathHistory(path),
 );
 const updaterModule = useUpdater(
   () => appVersion.value,
@@ -209,8 +210,19 @@ async function selectPath() {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const selected = await open({ directory: true, multiple: false });
   if (selected) {
-    configModule.config.path = selected as string;
+    const selectedPath = selected as string;
+    configModule.config.path = selectedPath;
+    configModule.addPathHistory(selectedPath);
   }
+}
+
+function selectHistoryPath(path: string) {
+  configModule.config.path = path;
+  configModule.addPathHistory(path);
+}
+
+function removeHistoryPath(path: string) {
+  configModule.removePathHistory(path);
 }
 
 // ============ Event Listeners ============
@@ -488,6 +500,8 @@ onUnmounted(() => {
               :config="configModule.config"
               :hovered-feature="hoveredFeature"
               @select-path="selectPath"
+              @select-history-path="selectHistoryPath"
+              @remove-history-path="removeHistoryPath"
               @update:hovered-feature="hoveredFeature = $event"
             />
 

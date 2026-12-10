@@ -40,6 +40,7 @@ export default {
     basic: '基础配置',
     sharePath: '分享路径',
     sharePathPlaceholder: '选择或输入文件夹路径',
+    removePathHistory: '移除此记录',
     port: '端口',
     interface: '绑定网卡',
     interfaceAll: '所有网卡',

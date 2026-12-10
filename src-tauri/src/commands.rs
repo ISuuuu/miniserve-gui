@@ -12,7 +12,7 @@ use crate::http::{fetch_url_with_fallback, get_effective_proxy, stream_response_
 use crate::state::{AppState, EngineStatus, QrCodeResponse, ServerConfig, ServerStatus};
 use crate::utils::{
     build_miniserve_args, get_config_path, get_engine_path, get_local_ips, is_portable,
-    validate_config,
+    sanitize_path_history, validate_config,
 };
 
 #[cfg(windows)]
@@ -211,24 +211,36 @@ pub async fn download_engine(
     Ok(format!("{} (v{})", dest_path.to_string_lossy(), release.tag_name))
 }
 
-#[tauri::command]
-pub async fn load_config() -> Result<ServerConfig, String> {
-    let path = get_config_path();
+fn load_config_from_path(path: &std::path::Path) -> Result<ServerConfig, String> {
     if !path.exists() {
         return Ok(ServerConfig::default());
     }
-    let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    serde_json::from_str(&content).map_err(|e| e.to_string())
+    let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut cfg: ServerConfig = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+    cfg.path_history = sanitize_path_history(&cfg.path_history);
+    Ok(cfg)
+}
+
+fn save_config_to_path(path: &std::path::Path, mut config: ServerConfig) -> Result<(), String> {
+    config.path_history = sanitize_path_history(&config.path_history);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let content = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+    fs::write(path, content).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn load_config() -> Result<ServerConfig, String> {
+    let path = get_config_path();
+    load_config_from_path(&path)
 }
 
 #[tauri::command]
 pub async fn save_config(config: ServerConfig) -> Result<(), String> {
     let path = get_config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let content = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    fs::write(&path, content).map_err(|e| e.to_string())?;
+    save_config_to_path(&path, config)?;
     info!("Config saved to {}", path.display());
     Ok(())
 }
@@ -922,6 +934,7 @@ mod tests {
         }"#;
         let cfg: ServerConfig = serde_json::from_str(old_json).unwrap();
         assert_eq!(cfg.proxy, "");
+        assert!(cfg.path_history.is_empty());
 
         let new_json = r#"{
             "path": "",
@@ -939,6 +952,80 @@ mod tests {
         }"#;
         let cfg2: ServerConfig = serde_json::from_str(new_json).unwrap();
         assert_eq!(cfg2.proxy, "127.0.0.1:7897");
+        assert!(cfg2.path_history.is_empty());
+    }
+
+    #[test]
+    fn test_load_and_save_config_sanitizes_path_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+
+        // 旧配置无 path_history 时保持默认空数组（不做反向迁移）
+        let old_json = r#"{
+            "path": "D:\\ExistingShare\\",
+            "port": 8080,
+            "interfaces": "0.0.0.0",
+            "auth_username": null,
+            "auth_password": null,
+            "upload": false,
+            "mkdir": false,
+            "color_scheme": "squirrel",
+            "title": "miniserve",
+            "compress": "",
+            "hidden": false
+        }"#;
+        fs::write(&config_path, old_json).unwrap();
+        let loaded_old = load_config_from_path(&config_path).unwrap();
+        assert_eq!(loaded_old.path, "D:\\ExistingShare\\");
+        assert!(loaded_old.path_history.is_empty());
+
+        // save_config 写入前清洗去重并截断
+        let cfg = ServerConfig {
+            path_history: vec![
+                "".to_string(),
+                "  D:\\Share\\A\\  ".to_string(),
+                "D:\\Share\\A".to_string(),
+                "D:\\Share\\B\\".to_string(),
+                "C:\\bad\npath".to_string(),
+            ],
+            ..ServerConfig::default()
+        };
+        save_config_to_path(&config_path, cfg).unwrap();
+
+        let saved_raw = fs::read_to_string(&config_path).unwrap();
+        let saved_parsed: ServerConfig = serde_json::from_str(&saved_raw).unwrap();
+        assert_eq!(
+            saved_parsed.path_history,
+            vec!["D:\\Share\\A".to_string(), "D:\\Share\\B".to_string()]
+        );
+
+        // load_config 加载脏数据时同样兜底清洗
+        let dirty_json = serde_json::json!({
+            "path": "",
+            "port": 8080,
+            "interfaces": "0.0.0.0",
+            "auth_username": null,
+            "auth_password": null,
+            "upload": false,
+            "mkdir": false,
+            "color_scheme": "squirrel",
+            "title": "miniserve",
+            "compress": "",
+            "hidden": false,
+            "path_history": (1..=12).map(|i| format!("D:\\Hist\\p{}\\", i)).collect::<Vec<_>>()
+        });
+        fs::write(
+            &config_path,
+            serde_json::to_string_pretty(&dirty_json).unwrap(),
+        )
+        .unwrap();
+        let loaded_dirty = load_config_from_path(&config_path).unwrap();
+        assert_eq!(
+            loaded_dirty.path_history.len(),
+            crate::utils::MAX_PATH_HISTORY
+        );
+        assert_eq!(loaded_dirty.path_history[0], "D:\\Hist\\p1");
+        assert_eq!(loaded_dirty.path_history[9], "D:\\Hist\\p10");
     }
 
     #[test]

@@ -40,6 +40,7 @@ export default {
     basic: 'Basic Settings',
     sharePath: 'Share Path',
     sharePathPlaceholder: 'Select or enter folder path',
+    removePathHistory: 'Remove from history',
     port: 'Port',
     interface: 'Interface',
     interfaceAll: 'All Interfaces',
