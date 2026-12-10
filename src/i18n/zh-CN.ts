@@ -19,8 +19,16 @@ export default {
   },
   settings: {
     title: '设置',
+    groupGeneral: '常规与网络',
+    groupStartup: '启动行为',
     language: '界面语言',
     languageAuto: '跟随系统',
+    autostart: '开机启动',
+    autostartHint: '登录系统时自动运行并开启文件分享服务',
+    autostartFailed: '设置开机启动失败',
+    silentStart: '静默启动',
+    silentStartHint: '开机启动时不弹出主窗口，直接驻留系统托盘',
+    autoSaveHint: '修改将自动生效',
     close: '关闭',
   },
   tray: {

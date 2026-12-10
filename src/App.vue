@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, h } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch, h } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { darkTheme } from "naive-ui";
@@ -13,6 +13,8 @@ import {
   SettingsOutline,
   SunnyOutline,
   MoonOutline,
+  GlobeOutline,
+  PowerOutline,
 } from "@vicons/ionicons5";
 import { getVersion } from "@tauri-apps/api/app";
 import { useI18n } from "vue-i18n";
@@ -135,6 +137,11 @@ const hoveredFeature = ref("");
 const appVersion = ref("");
 const aboutVisible = ref(false);
 const settingsVisible = ref(false);
+const SILENT_START_KEY = "silent_start";
+const autostartEnabled = ref(false);
+const autostartBusy = ref(false);
+const silentStartEnabled = ref(localStorage.getItem(SILENT_START_KEY) === "1");
+const isAutostartLaunch = ref(false);
 
 const menuOptions = computed(() => [
   { label: t('header.settings'), key: 'settings' },
@@ -158,6 +165,39 @@ function onMenuSelect(key: string) {
   if (key === 'settings') settingsVisible.value = true;
   else if (key === 'about') aboutVisible.value = true;
 }
+
+async function refreshAutostartStatus() {
+  try {
+    autostartEnabled.value = await invoke<boolean>("get_autostart_status");
+  } catch (e) {
+    console.error("Failed to read autostart status:", e);
+  }
+}
+
+async function onAutostartChange(enabled: boolean) {
+  autostartBusy.value = true;
+  try {
+    autostartEnabled.value = await invoke<boolean>("set_autostart", { enabled });
+    if (autostartEnabled.value !== enabled) {
+      message.error(t("settings.autostartFailed"));
+    }
+  } catch (e) {
+    autostartEnabled.value = !enabled;
+    message.error(t("settings.autostartFailed"));
+    console.error("Failed to set autostart:", e);
+  } finally {
+    autostartBusy.value = false;
+  }
+}
+
+function onSilentStartChange(enabled: boolean) {
+  silentStartEnabled.value = enabled;
+  localStorage.setItem(SILENT_START_KEY, enabled ? "1" : "0");
+}
+
+watch(settingsVisible, (visible) => {
+  if (visible) void refreshAutostartStatus();
+});
 
 function applyTheme() {
   if (isDarkTheme.value) {
@@ -232,9 +272,18 @@ const unlistenFns: (() => void)[] = [];
 onMounted(async () => {
   applyTheme();
   try {
-    await invoke("show_window_command");
+    isAutostartLaunch.value = await invoke<boolean>("get_startup_mode");
   } catch (e) {
-    console.error("Failed to show window:", e);
+    console.error("Failed to read startup mode:", e);
+  }
+
+  // 开机自启且开启静默时，不显示窗口，直接驻留托盘
+  if (!(isAutostartLaunch.value && silentStartEnabled.value)) {
+    try {
+      await invoke("show_window_command");
+    } catch (e) {
+      console.error("Failed to show window:", e);
+    }
   }
 
   // 1. 并行注册事件监听器，单项失败不阻断后续生命周期
@@ -284,6 +333,11 @@ onMounted(async () => {
     engineModule.checkEngine(),
     configModule.loadConfig(),
   ]);
+
+  // 开机自启：配置与引擎就绪后静默自动开服，失败仅记录日志
+  if (isAutostartLaunch.value) {
+    await serverModule.startServer({ silent: true });
+  }
 });
 
 onUnmounted(() => {
@@ -311,7 +365,7 @@ onUnmounted(() => {
                   size="small"
                   :loading="serverModule.loading.value"
                   class="btn-start"
-                  @click="serverModule.startServer"
+                  @click="serverModule.startServer()"
                 >
                   <template #icon>
                     <n-icon><PlayOutline /></n-icon>
@@ -392,26 +446,80 @@ onUnmounted(() => {
           </header>
 
           <!-- 设置 Modal -->
-          <n-modal v-model:show="settingsVisible" preset="card" :title="t('settings.title')" style="width: 440px" class="premium-modal">
-            <div class="settings-form">
-              <label class="settings-label">{{ t('settings.language') }}</label>
-              <n-select
-                :value="currentLanguageSetting"
-                :options="languageOptions"
-                @update:value="onLanguageChange"
-              />
-              <label class="settings-label">{{ t('config.proxy') }}</label>
-              <n-input
-                :value="configModule.config.proxy"
-                :placeholder="t('config.proxyPlaceholder')"
-                @update:value="configModule.config.proxy = $event"
-              />
-              <div class="settings-hint">
-                {{ t('config.proxyTooltip') }}
+          <n-modal v-model:show="settingsVisible" preset="card" :title="t('settings.title')" style="width: 460px" class="premium-modal">
+            <div class="settings-sections">
+              <!-- 分组 1：常规与网络 -->
+              <div class="settings-section">
+                <div class="settings-section-title">
+                  <n-icon size="14"><GlobeOutline /></n-icon>
+                  <span>{{ t('settings.groupGeneral') }}</span>
+                </div>
+                <div class="settings-card">
+                  <div class="settings-row">
+                    <div class="settings-item-info">
+                      <span class="settings-item-title">{{ t('settings.language') }}</span>
+                    </div>
+                    <n-select
+                      class="settings-select"
+                      size="small"
+                      :value="currentLanguageSetting"
+                      :options="languageOptions"
+                      @update:value="onLanguageChange"
+                    />
+                  </div>
+                  <div class="settings-divider" />
+                  <div class="settings-row-stack">
+                    <span class="settings-item-title">{{ t('config.proxy') }}</span>
+                    <n-input
+                      size="small"
+                      clearable
+                      :value="configModule.config.proxy"
+                      :placeholder="t('config.proxyPlaceholder')"
+                      @update:value="configModule.config.proxy = $event ?? ''"
+                    />
+                    <span class="settings-item-desc">{{ t('config.proxyTooltip') }}</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 分组 2：启动行为 -->
+              <div class="settings-section">
+                <div class="settings-section-title">
+                  <n-icon size="14"><PowerOutline /></n-icon>
+                  <span>{{ t('settings.groupStartup') }}</span>
+                </div>
+                <div class="settings-card">
+                  <div class="settings-row">
+                    <div class="settings-item-info">
+                      <span class="settings-item-title">{{ t('settings.autostart') }}</span>
+                      <span class="settings-item-desc">{{ t('settings.autostartHint') }}</span>
+                    </div>
+                    <n-switch
+                      :value="autostartEnabled"
+                      :loading="autostartBusy"
+                      @update:value="onAutostartChange"
+                    />
+                  </div>
+                  <div class="settings-divider" />
+                  <div class="settings-row settings-row-sub" :class="{ 'is-disabled': !autostartEnabled }">
+                    <div class="settings-item-info">
+                      <span class="settings-item-title">{{ t('settings.silentStart') }}</span>
+                      <span class="settings-item-desc">{{ t('settings.silentStartHint') }}</span>
+                    </div>
+                    <n-switch
+                      :value="silentStartEnabled"
+                      :disabled="!autostartEnabled"
+                      @update:value="onSilentStartChange"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
             <template #footer>
-              <n-button @click="settingsVisible = false">{{ t('settings.close') }}</n-button>
+              <div class="settings-footer">
+                <span class="settings-autosave-hint">{{ t('settings.autoSaveHint') }}</span>
+                <n-button size="small" @click="settingsVisible = false">{{ t('settings.close') }}</n-button>
+              </div>
             </template>
           </n-modal>
 
@@ -661,28 +769,114 @@ html, body {
   opacity: 1;
 }
 
-.settings-form {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 8px 8px;
+.settings-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-section-title {
+  display: flex;
   align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary-color);
+  letter-spacing: 0.02em;
+  padding-left: 2px;
+}
+
+.settings-card {
+  background: var(--bg-url-item);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 4px 14px;
+}
+
+.settings-divider {
+  height: 1px;
+  background: var(--border-color);
+  opacity: 0.7;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  transition: opacity var(--transition-speed) ease;
+}
+
+.settings-row-sub {
+  padding-left: 10px;
+  position: relative;
+}
+
+.settings-row-sub::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--border-color);
+}
+
+.settings-row.is-disabled {
+  opacity: 0.55;
+}
+
+.settings-row-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   padding: 10px 0;
 }
 
-.settings-label {
-  font-size: 13px;
-  color: var(--text-muted);
-  font-weight: 500;
-  text-align: right;
-  white-space: nowrap;
+.settings-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
 }
 
-.settings-hint {
-  grid-column: 1 / -1;
+.settings-item-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-main);
+  line-height: 1.4;
+}
+
+.settings-item-desc {
   font-size: 11px;
   color: var(--text-muted);
-  margin-top: 2px;
-  line-height: 1.5;
+  line-height: 1.45;
+}
+
+.settings-select {
+  width: 168px;
+  flex-shrink: 0;
+}
+
+.settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.settings-autosave-hint {
+  font-size: 12px;
+  color: var(--text-hint);
 }
 
 .form-row {

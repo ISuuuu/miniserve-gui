@@ -2831,6 +2831,7 @@ dependencies = [
  "tokio",
  "uuid",
  "windows",
+ "winreg 0.55.0",
  "zip 8.6.0",
 ]
 

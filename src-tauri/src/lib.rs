@@ -4,6 +4,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
+mod autostart;
 mod commands;
 mod http;
 mod portable_updater;
@@ -187,10 +188,18 @@ pub fn run() {
     // 非阻塞清理便携版更新残留的工作目录
     portable_updater::schedule_cleanup_from_environment();
 
+    // 仅在正式版中同步开机自启路径（如便携版移动目录或 AppImage 改名），避免开发模式覆盖正式版配置
+    #[cfg(not(debug_assertions))]
+    if let Err(e) = autostart::sync_if_enabled() {
+        log::warn!("同步开机自启路径失败: {}", e);
+    }
+
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // 当第二个实例启动时，显示已存在的窗口
-            show_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // 开机自启触发的第二实例不应把已存在的窗口弹出来
+            if !args.iter().any(|arg| arg == autostart::AUTOSTART_ARG) {
+                show_window(app);
+            }
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
@@ -277,6 +286,9 @@ pub fn run() {
             commands::get_server_status,
             commands::generate_qr,
             commands::get_install_dir,
+            commands::get_autostart_status,
+            commands::set_autostart,
+            commands::get_startup_mode,
             commands::get_updater_config,
             commands::fetch_update_manifest,
             commands::download_and_install_update,

@@ -19,8 +19,16 @@ export default {
   },
   settings: {
     title: 'Settings',
+    groupGeneral: 'General & Network',
+    groupStartup: 'Startup',
     language: 'Language',
     languageAuto: 'System Default',
+    autostart: 'Launch at Login',
+    autostartHint: 'Start the app and file sharing server automatically on login',
+    autostartFailed: 'Failed to update launch at login',
+    silentStart: 'Silent Start',
+    silentStartHint: 'Start hidden in the system tray without showing the main window',
+    autoSaveHint: 'Changes are saved automatically',
     close: 'Close',
   },
   tray: {

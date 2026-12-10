@@ -51,6 +51,7 @@ windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
 ] }
+winreg = "0.55"
 
 [profile.release]
 strip = true       # 剔除调试信息（最有效，能砍掉 70% 体积）

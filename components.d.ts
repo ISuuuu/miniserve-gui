@@ -26,6 +26,7 @@ declare module 'vue' {
     NPopover: typeof import('naive-ui')['NPopover']
     NProgress: typeof import('naive-ui')['NProgress']
     NSelect: typeof import('naive-ui')['NSelect']
+    NSwitch: typeof import('naive-ui')['NSwitch']
     NTag: typeof import('naive-ui')['NTag']
     StatusCard: typeof import('./src/components/StatusCard.vue')['default']
     TogglePill: typeof import('./src/components/TogglePill.vue')['default']

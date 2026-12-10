@@ -550,6 +550,26 @@ pub fn generate_qr(data: String) -> Result<QrCodeResponse, String> {
 }
 
 #[tauri::command]
+pub fn get_autostart_status() -> Result<bool, String> {
+    crate::autostart::is_enabled()
+}
+
+#[tauri::command]
+pub fn set_autostart(enabled: bool) -> Result<bool, String> {
+    if enabled {
+        crate::autostart::enable()?;
+    } else {
+        crate::autostart::disable()?;
+    }
+    crate::autostart::is_enabled()
+}
+
+#[tauri::command]
+pub fn get_startup_mode() -> bool {
+    std::env::args().any(|arg| arg == crate::autostart::AUTOSTART_ARG)
+}
+
+#[tauri::command]
 pub fn get_install_dir() -> Result<String, String> {
     let dir = std::env::current_exe()
         .and_then(|p| {
@@ -833,6 +853,9 @@ pub async fn download_and_install_update(
         if output.status.success() {
             info!("更新安装成功，重启应用");
             if let Some(path) = relaunch_path {
+                if let Err(e) = crate::autostart::sync_for_path(std::path::Path::new(&path)) {
+                    log::warn!("更新后同步开机自启路径失败: {}", e);
+                }
                 std::process::Command::new(&path)
                     .spawn()
                     .map_err(|e| format!("APPIMAGE_RELAUNCH_FAILED:{}", e))?;

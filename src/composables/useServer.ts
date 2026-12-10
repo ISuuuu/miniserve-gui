@@ -18,13 +18,14 @@ export function useServer(
   const loading = ref(false);
   const { qrCodes, generateQrCodes, clearQrCodes } = useQr();
 
-  async function startServer() {
+  async function startServer(options?: { silent?: boolean }) {
+    const silent = options?.silent === true;
     if (!config.path) {
-      message.warning(t("messages.selectFolderFirst"));
+      if (!silent) message.warning(t("messages.selectFolderFirst"));
       return;
     }
     if (!engineExists()) {
-      message.warning(t("messages.downloadEngineFirst"));
+      if (!silent) message.warning(t("messages.downloadEngineFirst"));
       return;
     }
     loading.value = true;
@@ -48,7 +49,7 @@ export function useServer(
             : [];
       if (urlsToShow.length > 0) {
         logs.addLog(t("messages.serviceStarted", { urls: urlsToShow.join(", ") }));
-        message.success(t("messages.serviceStarted", { urls: "" }));
+        if (!silent) message.success(t("messages.serviceStarted", { urls: "" }));
         serverUrls.value = urlsToShow;
         // Background async QR generation to avoid delaying start completion
         generateQrCodes(urlsToShow).catch((e) => {
@@ -57,7 +58,7 @@ export function useServer(
       }
     } catch (e) {
       logs.addLog(t("messages.startFailed", { error: e }));
-      message.error(t("messages.startFailed", { error: e }));
+      if (!silent) message.error(t("messages.startFailed", { error: e }));
     } finally {
       loading.value = false;
       logs.addLog(t("messages.loadingReset"));
