@@ -71,9 +71,9 @@ pub fn get_config_path() -> PathBuf {
 }
 
 pub fn validate_config(cfg: &ServerConfig) -> Result<(), String> {
-    // 验证端口范围 (1024 ~ 65535)
-    if cfg.port < 1024 {
-        return Err("端口号必须在 1024 ~ 65535 之间".into());
+    // 验证端口范围 (1 ~ 65535)
+    if cfg.port < 1 {
+        return Err("端口号必须在 1 ~ 65535 之间".into());
     }
     
     // 验证路径
@@ -396,5 +396,22 @@ mod tests {
             ..ServerConfig::default()
         };
         assert!(validate_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn test_validate_config_allows_ports_below_1024() {
+        let existing_dir = tempfile::tempdir().unwrap();
+        let base = ServerConfig {
+            path: existing_dir.path().to_string_lossy().to_string(),
+            ..ServerConfig::default()
+        };
+        let cfg = ServerConfig { port: 80, ..base };
+        assert!(validate_config(&cfg).is_ok());
+
+        let invalid = ServerConfig {
+            port: 0,
+            ..ServerConfig::default()
+        };
+        assert!(validate_config(&invalid).is_err());
     }
 }

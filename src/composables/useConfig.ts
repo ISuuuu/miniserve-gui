@@ -70,7 +70,7 @@ export function useConfig() {
         if (saved.interfaces === "0.0.0.0") {
           saved.interfaces = "::";
         }
-        if (saved.port < 1024 || saved.port > 65535) {
+        if (saved.port < 1 || saved.port > 65535) {
           saved.port = 8080;
         }
         if (saved.proxy === undefined) {
