@@ -7,6 +7,7 @@ if [ "$#" -ne 3 ]; then
 fi
 
 VERSION="${1#v}"
+DEB_VERSION="${VERSION/-/\~}"
 BINARY_PATH="$2"
 OUTPUT_DIR="$3"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -36,7 +37,7 @@ INSTALLED_SIZE="$(du -sk "${PKG_ROOT}/usr" | awk '{print $1}')"
 
 cat > "${PKG_ROOT}/DEBIAN/control" <<EOF
 Package: ${PKG_NAME}
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Section: utils
 Priority: optional
 Architecture: ${ARCH}

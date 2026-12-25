@@ -154,16 +154,55 @@ pub fn cleanup_stale_update_temps() {
     }
 }
 
-/// 比较主版本号（忽略 `v` 前缀与预发布后缀），语义与原前端 `isNewerVersion` 一致。
+fn compare_prerelease(r_pre: &str, c_pre: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    let r_parts: Vec<&str> = r_pre.split('.').collect();
+    let c_parts: Vec<&str> = c_pre.split('.').collect();
+    for (r, c) in r_parts.iter().zip(c_parts.iter()) {
+        let ord = match (r.parse::<u64>(), c.parse::<u64>()) {
+            (Ok(rn), Ok(cn)) => rn.cmp(&cn),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => r.cmp(c),
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    r_parts.len().cmp(&c_parts.len())
+}
+
+/// 比较版本号（忽略 `v` 前缀与 `+build` 元数据，并按 SemVer 2.0.0 规则比较预发布后缀）。
 pub fn is_newer_version(remote: &str, current: &str) -> bool {
-    let clean_remote = remote.trim().trim_start_matches('v').trim();
-    let clean_current = current.trim().trim_start_matches('v').trim();
+    let clean_remote = remote
+        .trim()
+        .trim_start_matches('v')
+        .split('+')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let clean_current = current
+        .trim()
+        .trim_start_matches('v')
+        .split('+')
+        .next()
+        .unwrap_or("")
+        .trim();
     if clean_remote.is_empty() || clean_current.is_empty() {
         return false;
     }
 
-    let r_main = clean_remote.split('-').next().unwrap_or("");
-    let c_main = clean_current.split('-').next().unwrap_or("");
+    let (r_main, r_pre) = match clean_remote.split_once('-') {
+        Some((main, pre)) if !pre.is_empty() => (main, Some(pre)),
+        Some((main, _)) => (main, None),
+        None => (clean_remote, None),
+    };
+    let (c_main, c_pre) = match clean_current.split_once('-') {
+        Some((main, pre)) if !pre.is_empty() => (main, Some(pre)),
+        Some((main, _)) => (main, None),
+        None => (clean_current, None),
+    };
 
     let r_parts: Vec<u64> = r_main
         .split('.')
@@ -185,7 +224,13 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
             return false;
         }
     }
-    false
+
+    match (r_pre, c_pre) {
+        (None, Some(_)) => true,
+        (Some(_), None) => false,
+        (None, None) => false,
+        (Some(rp), Some(cp)) => compare_prerelease(rp, cp).is_gt(),
+    }
 }
 
 /// 将 base64 编码的 minisign 文本解码为明文字符串；若已经是明文则原样返回。
@@ -617,6 +662,15 @@ mod tests {
         assert!(!is_newer_version("0.8.1", "0.8.2"));
         assert!(!is_newer_version("0.8.2-beta.1", "0.8.2"));
         assert!(!is_newer_version("", "0.8.2"));
+        // 预览版升正式版
+        assert!(is_newer_version("0.9.0", "0.9.0-beta.1"));
+        assert!(is_newer_version("v0.9.0", "0.9.0-rc.1"));
+        // 预发布版本之间比较
+        assert!(is_newer_version("0.9.0-beta.2", "0.9.0-beta.1"));
+        assert!(is_newer_version("0.9.0-beta.10", "0.9.0-beta.2"));
+        assert!(is_newer_version("0.9.0-rc.1", "0.9.0-beta.2"));
+        assert!(!is_newer_version("0.9.0-beta.1", "0.9.0-beta.1"));
+        assert!(!is_newer_version("0.9.0-alpha.1", "0.9.0-beta.1"));
     }
 
     #[test]

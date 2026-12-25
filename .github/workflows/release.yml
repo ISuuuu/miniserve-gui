@@ -15,6 +15,11 @@ on:
         description: "Release notes / 更新说明 (留空则自动根据 Commit 生成)"
         required: false
         type: string
+      prerelease:
+        description: "Publish as Pre-release (tag 含 '-' 时会自动标记为预发布)"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   prepare-release:
@@ -24,6 +29,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -37,8 +43,13 @@ jobs:
         run: |
           TAG="${{ github.event.inputs.version || github.ref_name }}"
           VER="${TAG#v}"
+          IS_PRERELEASE="false"
+          if [[ "${{ github.event.inputs.prerelease }}" == "true" ]] || [[ "$TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
 
           git fetch --tags --quiet
           PREV_TAG=$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -1 || echo "")
@@ -55,10 +66,15 @@ jobs:
             FINAL_BODY="$LOGS"
           fi
 
+          RELEASE_FLAGS=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            RELEASE_FLAGS+=(--prerelease)
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "miniserve-gui $TAG" --notes "$FINAL_BODY"
+            gh release edit "$TAG" --title "miniserve-gui $TAG" --notes "$FINAL_BODY" "${RELEASE_FLAGS[@]}"
           else
-            gh release create "$TAG" --title "miniserve-gui $TAG" --notes "$FINAL_BODY"
+            gh release create "$TAG" --title "miniserve-gui $TAG" --notes "$FINAL_BODY" "${RELEASE_FLAGS[@]}"
           fi
 
   build:
