@@ -43,7 +43,7 @@ Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: kim <https://github.com/ISuuuu/miniserve-gui>
-Depends: libc6, libvulkan1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libwayland-client0, libdbus-1-3
+Depends: libc6, libssl3t64 | libssl3, libvulkan1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libwayland-client0, libdbus-1-3
 Homepage: https://github.com/ISuuuu/miniserve-gui
 Description: A lightweight cross-platform file sharing GUI for miniserve
  miniserve-gui is a lightweight cross-platform desktop GUI client for miniserve,
