@@ -110,6 +110,13 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "about.close" => "关闭",
             "about.githubRepo" => "项目主页",
             "about.upstream" => "底层引擎",
+            "about.licenses" => "开源协议",
+
+            "licenses.modalTitle" => "开源协议",
+            "licenses.modalSubtitle" => "第三方开源组件致谢与完整许可证声明",
+            "licenses.back" => "返回设置",
+            "licenses.homepage" => "项目主页",
+            "licenses.footerHint" => "本软件基于 MIT 协议开源，上方为所使用第三方组件的许可证正文",
 
             "config.basic" => "基础配置",
             "config.sharePath" => "分享路径",
@@ -231,6 +238,15 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "about.close" => "Close",
             "about.githubRepo" => "GitHub Repository",
             "about.upstream" => "Core Engine",
+            "about.licenses" => "Open Source Licenses",
+
+            "licenses.modalTitle" => "Open Source Licenses",
+            "licenses.modalSubtitle" => "Third-party open source notices and full license texts",
+            "licenses.back" => "Back to Settings",
+            "licenses.homepage" => "Homepage",
+            "licenses.footerHint" => {
+                "Licensed under MIT. Full third-party license texts are listed above."
+            }
 
             "config.basic" => "Basic Settings",
             "config.sharePath" => "Share Path",
@@ -422,6 +438,12 @@ mod tests {
             "settings.modalSubtitle",
             "about.githubRepo",
             "about.upstream",
+            "about.licenses",
+            "licenses.modalTitle",
+            "licenses.modalSubtitle",
+            "licenses.back",
+            "licenses.homepage",
+            "licenses.footerHint",
             "log.copy",
             "messages.logsCopied",
             "messages.serviceExitedUnexpectedly",

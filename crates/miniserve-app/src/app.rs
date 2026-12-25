@@ -523,6 +523,9 @@ pub struct MiniserveApp {
 
     pub path_history_open: bool,
     pub settings_open: bool,
+    pub licenses_open: bool,
+    pub selected_license_idx: usize,
+    pub license_scroll_handle: ScrollHandle,
     pub deb_update_prompt_open: bool,
     pub hovered_feature: Option<&'static str>,
 
@@ -917,6 +920,9 @@ impl MiniserveApp {
             log_scroll_handle: ScrollHandle::new(),
             path_history_open: false,
             settings_open: false,
+            licenses_open: false,
+            selected_license_idx: 0,
+            license_scroll_handle: ScrollHandle::new(),
             deb_update_prompt_open: false,
             hovered_feature: None,
             autostart_enabled,
@@ -1589,6 +1595,8 @@ impl MiniserveApp {
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.path_history_open = false;
         self.settings_open = true;
+        self.licenses_open = false;
+        self.selected_license_idx = 0;
         self.autostart_enabled = autostart::is_enabled().unwrap_or(false);
         cx.notify();
     }
@@ -1723,8 +1731,12 @@ impl Render for MiniserveApp {
                     if this.deb_update_prompt_open {
                         this.deb_update_prompt_open = false;
                         changed = true;
+                    } else if this.licenses_open {
+                        this.licenses_open = false;
+                        changed = true;
                     } else if this.settings_open {
                         this.settings_open = false;
+                        this.licenses_open = false;
                         changed = true;
                     } else if this.path_history_open {
                         this.path_history_open = false;
@@ -1775,8 +1787,11 @@ impl Render for MiniserveApp {
                             .child(ui::log_panel::render_log_panel(self, cx)),
                     ),
             )
-            .when(self.settings_open, |el| {
+            .when(self.settings_open && !self.licenses_open, |el| {
                 el.child(ui::settings_modal::render_settings_modal(self, cx))
+            })
+            .when(self.settings_open && self.licenses_open, |el| {
+                el.child(ui::licenses::render_licenses_modal(self, cx))
             })
             .when(self.deb_update_prompt_open, |el| {
                 el.child(ui::settings_modal::render_deb_update_modal(self, cx))
