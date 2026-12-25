@@ -126,7 +126,23 @@ pub fn save_config_to_path(path: &Path, config: &ServerConfig) -> Result<(), Str
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let content = serde_json::to_string_pretty(&cleaned).map_err(|e| e.to_string())?;
-    fs::write(path, content).map_err(|e| e.to_string())?;
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| "config.json".into());
+    let tmp_name = format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4());
+    let tmp_path = match path.parent() {
+        Some(parent) => parent.join(tmp_name),
+        None => Path::new(&tmp_name).to_path_buf(),
+    };
+    fs::write(&tmp_path, content).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        e.to_string()
+    })?;
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.to_string());
+    }
     Ok(())
 }
 
@@ -333,5 +349,31 @@ mod tests {
         assert!(remove_path_history(&mut cfg, "D:\\Share\\One\\"));
         assert_eq!(cfg.path_history, vec!["D:\\Share\\Two"]);
         assert!(!remove_path_history(&mut cfg, "D:\\Share\\Missing"));
+    }
+
+    #[test]
+    fn test_save_config_atomic_leaves_no_tmp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+
+        let cfg1 = ServerConfig {
+            port: 8081,
+            ..ServerConfig::default()
+        };
+        save_config_to_path(&config_path, &cfg1).unwrap();
+        assert_eq!(load_config_from_path(&config_path).unwrap().port, 8081);
+
+        let cfg2 = ServerConfig {
+            port: 9090,
+            ..ServerConfig::default()
+        };
+        save_config_to_path(&config_path, &cfg2).unwrap();
+        assert_eq!(load_config_from_path(&config_path).unwrap().port, 9090);
+
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries, vec!["config.json".to_string()]);
     }
 }

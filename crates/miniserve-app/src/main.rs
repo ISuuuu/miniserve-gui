@@ -8,6 +8,7 @@ mod ui;
 mod window_ctrl;
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use async_channel::{Receiver, Sender};
 use gpui_kit::*;
 use miniserve_core::autostart;
-use miniserve_core::config::{load_config, save_config};
+use miniserve_core::config::{load_config, save_config, ServerConfig};
 use miniserve_core::i18n::{resolve_locale, text};
 use miniserve_core::state::AppState;
 
@@ -237,6 +238,19 @@ fn spawn_app_message_loop(
     .detach();
 }
 
+fn backup_broken_config_at(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".bad");
+    let backup_path = Path::new(&backup);
+    match std::fs::rename(path, backup_path) {
+        Ok(()) => log::warn!("已将损坏配置备份到 {}", backup_path.display()),
+        Err(e) => log::error!("备份损坏配置失败: {e}"),
+    }
+}
+
 fn main() {
     // 便携版更新 helper 进程入口：必须在一切 GUI/单实例初始化之前判定
     if miniserve_core::run_portable_update_helper_if_requested() {
@@ -260,7 +274,14 @@ fn main() {
     }
 
     let is_autostart = autostart::is_autostart_launch();
-    let config = load_config().unwrap_or_default();
+    let config = match load_config() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            log::error!("读取配置失败，将备份原文件并使用默认配置: {e}");
+            backup_broken_config_at(&miniserve_core::utils::get_config_path());
+            ServerConfig::default()
+        }
+    };
 
     let (tx, rx) = async_channel::unbounded::<UiMsg>();
     let tx_wake = tx.clone();
@@ -363,8 +384,8 @@ mod tests {
     use gpui_kit::{px, size};
 
     use super::{
-        initial_window_sizes, BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
-        MIN_WINDOW_WIDTH,
+        backup_broken_config_at, initial_window_sizes, BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH,
+        MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
     };
 
     #[test]
@@ -386,5 +407,29 @@ mod tests {
             linux_min,
             size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT) + extra)
         );
+    }
+
+    #[test]
+    fn test_backup_broken_config_at() {
+        let dir = std::env::temp_dir().join(format!(
+            "msgui-backup-cfg-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        std::fs::write(&cfg_path, "{ invalid json").unwrap();
+
+        backup_broken_config_at(&cfg_path);
+
+        assert!(!cfg_path.exists());
+        let backup_path = dir.join("config.json.bad");
+        assert_eq!(
+            std::fs::read_to_string(&backup_path).unwrap(),
+            "{ invalid json"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

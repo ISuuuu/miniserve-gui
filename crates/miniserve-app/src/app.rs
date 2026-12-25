@@ -663,7 +663,10 @@ impl MiniserveApp {
             save_debounce_gen,
             config_dirty,
         ) = {
-            let snap = shared.lock().expect("shared snapshot mutex poisoned");
+            let snap = shared.lock().unwrap_or_else(|e| {
+                log::error!("shared snapshot mutex poisoned，继续使用已恢复的状态");
+                e.into_inner()
+            });
             (
                 snap.config.clone(),
                 snap.locale,
@@ -883,7 +886,17 @@ impl MiniserveApp {
                 this.on_language_change(value.as_ref(), window, cx);
             },
         ));
-        subs.push(cx.observe_window_appearance(window, |_, _, cx| {
+        subs.push(cx.observe_window_appearance(window, |this, window, cx| {
+            if this.config.theme == "system" {
+                let is_dark = matches!(
+                    window.appearance(),
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                );
+                if is_dark != this.is_dark {
+                    this.is_dark = is_dark;
+                    ui::theme::apply_app_theme(is_dark, Some(window), cx);
+                }
+            }
             cx.notify();
         }));
 
@@ -1086,9 +1099,14 @@ impl MiniserveApp {
                         self.spawn_check_engine();
                     }
                     Err(e) => {
-                        let notice = match self.locale {
-                            Locale::ZhCn => format!("下载失败: {e}"),
-                            Locale::En => format!("Download failed: {e}"),
+                        let translated = translate_update_error(self.locale, &e);
+                        let notice = if translated != e {
+                            translated
+                        } else {
+                            match self.locale {
+                                Locale::ZhCn => format!("下载失败: {e}"),
+                                Locale::En => format!("Download failed: {e}"),
+                            }
                         };
                         window.push_notification((NotificationType::Error, notice), cx);
                     }

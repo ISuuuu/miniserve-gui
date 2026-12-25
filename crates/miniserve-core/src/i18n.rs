@@ -365,6 +365,15 @@ pub fn translate_update_error(locale: Locale, raw: &str) -> String {
             "REPLACE_FAILED" => format!("替换应用文件失败: {detail}"),
             "PROXY_FAILED" => format!("代理也无法访问: {detail}"),
             "PROXY_NOT_CONFIGURED" => "直连失败且未配置代理".into(),
+            "INVALID_PROXY" => format!("代理地址无效: {detail}"),
+            "DOWNLOAD_TIMEOUT" => "下载超时：30 秒内无数据返回".into(),
+            "HEADER_TIMEOUT" => "等待服务器响应头超时 (30s)".into(),
+            "FILE_WRITE_FAILED" => format!("写入文件失败: {detail}"),
+            "FILE_FLUSH_FAILED" => format!("刷新文件缓冲失败: {detail}"),
+            "INSECURE_DOWNLOAD_URL" => "下载地址未使用 HTTPS，已拒绝下载".into(),
+            "DIGEST_FORMAT_UNSUPPORTED" => "不支持的校验和格式".into(),
+            "DIGEST_MISMATCH" => "文件校验失败，下载内容可能已损坏或被篡改".into(),
+            "DIGEST_READ_FAILED" => format!("读取文件校验和失败: {detail}"),
             _ => raw.to_string(),
         },
         Locale::En => match code {
@@ -392,6 +401,17 @@ pub fn translate_update_error(locale: Locale, raw: &str) -> String {
             "REPLACE_FAILED" => format!("Failed to replace application file: {detail}"),
             "PROXY_FAILED" => format!("Proxy also failed: {detail}"),
             "PROXY_NOT_CONFIGURED" => "Direct connection failed and no proxy configured".into(),
+            "INVALID_PROXY" => format!("Invalid proxy address: {detail}"),
+            "DOWNLOAD_TIMEOUT" => "Download timed out: no data for 30 seconds".into(),
+            "HEADER_TIMEOUT" => "Timed out waiting for response headers (30s)".into(),
+            "FILE_WRITE_FAILED" => format!("Failed to write file: {detail}"),
+            "FILE_FLUSH_FAILED" => format!("Failed to flush file: {detail}"),
+            "INSECURE_DOWNLOAD_URL" => "Download URL is not HTTPS, refusing download".into(),
+            "DIGEST_FORMAT_UNSUPPORTED" => "Unsupported checksum format".into(),
+            "DIGEST_MISMATCH" => {
+                "Checksum mismatch: downloaded file may be corrupted or tampered with".into()
+            }
+            "DIGEST_READ_FAILED" => format!("Failed to compute file checksum: {detail}"),
             _ => raw.to_string(),
         },
     }
@@ -422,6 +442,30 @@ mod tests {
             translate_update_error(Locale::En, "CUSTOM_ERR"),
             "CUSTOM_ERR"
         );
+
+        let new_codes = [
+            "INVALID_PROXY:bad",
+            "DOWNLOAD_TIMEOUT:timeout",
+            "HEADER_TIMEOUT:timeout",
+            "FILE_WRITE_FAILED:disk full",
+            "FILE_FLUSH_FAILED:io",
+            "INSECURE_DOWNLOAD_URL",
+            "DIGEST_FORMAT_UNSUPPORTED",
+            "DIGEST_MISMATCH",
+            "DIGEST_READ_FAILED:io",
+        ];
+        for raw in new_codes {
+            assert_ne!(
+                translate_update_error(Locale::ZhCn, raw),
+                raw,
+                "missing zh-CN translation: {raw}"
+            );
+            assert_ne!(
+                translate_update_error(Locale::En, raw),
+                raw,
+                "missing en translation: {raw}"
+            );
+        }
     }
 
     #[test]

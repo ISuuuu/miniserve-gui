@@ -186,6 +186,13 @@ fn spawn_wake_listener(on_wake: impl Fn(Option<String>) + Send + 'static) {
             log::warn!("绑定单实例 Unix socket 失败: {}", path.display());
             return;
         };
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            {
+                log::warn!("收紧单实例唤醒 socket 权限失败: {e}");
+            }
+        }
         for stream in listener.incoming().flatten() {
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
             if let Some(token) = parse_wake_stream(stream) {

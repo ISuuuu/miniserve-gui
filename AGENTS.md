@@ -93,7 +93,7 @@ cargo test --workspace                                   # 全量单元测试
 │   │       ├── single_instance.rs  # 单实例锁 + Named Pipe / Unix Socket 唤醒
 │   │       ├── tray.rs             # tray-icon 托盘与多语言菜单刷新
 │   │       ├── window_ctrl.rs      # Windows HWND 隐藏/恢复/置顶激活
-│   │       └── ui/                 # header/config_panel/status_card/log_panel/modals/toggle_pill
+│   │       └── ui/                 # header/config_panel/status_card/log_panel/settings_modal/licenses/theme/toggle_pill
 │   └── release-tool/               # 纯 Rust 签名（Tauri Base64 minisign 格式）与版本同步 CLI
 ├── packaging/
 │   ├── icons/                      # 应用图标

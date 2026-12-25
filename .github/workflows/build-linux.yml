@@ -47,7 +47,11 @@ jobs:
         run: |
           VER=$(grep -m1 '^version = "' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
           echo "Building Linux packages for version: $VER"
-          ldd target/release/miniserve-gui || true
+          ldd target/release/miniserve-gui
+          if ldd target/release/miniserve-gui | grep -q "not found"; then
+            echo "::error::Missing shared libraries detected by ldd"
+            exit 1
+          fi
           mkdir -p dist-linux
           bash packaging/linux/build-deb.sh "$VER" target/release/miniserve-gui dist-linux
           bash packaging/linux/build-appimage.sh "$VER" target/release/miniserve-gui dist-linux

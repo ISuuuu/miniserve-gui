@@ -172,6 +172,58 @@ fn extract_portable_payload(zip_path: &Path, destination: &Path) -> Result<(), S
     Ok(())
 }
 
+fn is_path_inside_payload_dir(exe_path: &Path, work_dir: &Path) -> bool {
+    let Some(exe_dir) = exe_path.parent() else {
+        return false;
+    };
+    let expected_payload = work_dir.join("payload");
+    match (
+        fs::canonicalize(exe_dir),
+        fs::canonicalize(&expected_payload),
+    ) {
+        (Ok(actual), Ok(expected)) => actual == expected,
+        _ => exe_dir == expected_payload.as_path(),
+    }
+}
+
+/// 校验 helper 参数及当前运行路径，返回 `(parent_pid, target_exe, work_dir)`。
+/// 校验失败时调用方必须直接退出，不得写文件或 spawn。
+fn validate_helper_args(
+    args: &[OsString],
+    current_exe_path: &Path,
+) -> Result<(u32, PathBuf, PathBuf), String> {
+    if args.len() != 5 {
+        return Err("便携版更新 helper 参数无效".into());
+    }
+    let parent_pid = args[2]
+        .to_str()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|&pid| pid > 0)
+        .ok_or_else(|| "便携版更新父进程 ID 无效".to_string())?;
+
+    let work_dir = PathBuf::from(&args[4]);
+    if !is_portable_work_dir(&work_dir) {
+        return Err("便携版更新工作目录不合法".into());
+    }
+
+    let target_exe = PathBuf::from(&args[3]);
+    if !target_exe.is_file() {
+        return Err("便携版更新目标文件不存在".into());
+    }
+    let has_portable_marker = target_exe
+        .parent()
+        .is_some_and(|dir| dir.join(PORTABLE_MARKER).is_file());
+    if !has_portable_marker {
+        return Err("便携版更新目标目录缺少 portable.flag".into());
+    }
+
+    if !is_path_inside_payload_dir(current_exe_path, &work_dir) {
+        return Err("便携版更新 helper 运行路径不合法".into());
+    }
+
+    Ok((parent_pid, target_exe, work_dir))
+}
+
 /// main() 最开头调用。若当前进程是更新 helper 则执行替换并返回 true。
 pub fn run_helper_if_requested() -> bool {
     let args: Vec<OsString> = std::env::args_os().collect();
@@ -179,42 +231,40 @@ pub fn run_helper_if_requested() -> bool {
         return false;
     }
 
-    if let Err(error) = run_helper(&args) {
-        let target = args.get(3).map(PathBuf::from);
-        if let Some(target_exe) = target.as_deref() {
-            write_helper_error(target_exe, &error);
-            let mut command = Command::new(target_exe);
-            if let Some(target_dir) = target_exe.parent() {
-                command.current_dir(target_dir);
-            }
-            if let Some(work_dir) = args.get(4) {
-                command.env(CLEANUP_ENV, work_dir);
-            }
-            let _ = command.spawn();
+    // 此阶段 env_logger 尚未初始化，参数不合法时直接退出，不做任何写文件或 spawn
+    let Ok(self_exe) = current_exe() else {
+        return true;
+    };
+    let Ok((parent_pid, target_exe, work_dir)) = validate_helper_args(&args, &self_exe) else {
+        return true;
+    };
+
+    if let Err(error) = run_helper(parent_pid, &self_exe, &target_exe, &work_dir) {
+        write_helper_error(&target_exe, &error);
+        let mut command = Command::new(&target_exe);
+        if let Some(target_dir) = target_exe.parent() {
+            command.current_dir(target_dir);
         }
+        command.env(CLEANUP_ENV, &work_dir);
+        let _ = command.spawn();
     }
     true
 }
 
-fn run_helper(args: &[OsString]) -> Result<(), String> {
-    if args.len() != 5 {
-        return Err("便携版更新 helper 参数无效".into());
-    }
-    let parent_pid = args[2]
-        .to_str()
-        .and_then(|value| value.parse::<u32>().ok())
-        .ok_or_else(|| "便携版更新父进程 ID 无效".to_string())?;
-    let target_exe = PathBuf::from(&args[3]);
-    let work_dir = PathBuf::from(&args[4]);
-
+fn run_helper(
+    parent_pid: u32,
+    source_exe: &Path,
+    target_exe: &Path,
+    work_dir: &Path,
+) -> Result<(), String> {
     wait_for_process_exit(parent_pid)?;
-    replace_executable(&current_exe()?, &target_exe)?;
-    let mut command = Command::new(&target_exe);
+    replace_executable(source_exe, target_exe)?;
+    let mut command = Command::new(target_exe);
     if let Some(target_dir) = target_exe.parent() {
         command.current_dir(target_dir);
     }
     command
-        .env(CLEANUP_ENV, &work_dir)
+        .env(CLEANUP_ENV, work_dir)
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -529,5 +579,66 @@ mod tests {
         );
         assert_eq!(not_found.unwrap_err().kind(), std::io::ErrorKind::NotFound);
         assert_eq!(not_found_attempts, 1);
+    }
+
+    #[test]
+    fn validate_helper_args_accepts_valid_and_rejects_invalid_inputs() {
+        let work_dir = std::env::temp_dir().join(format!("{WORK_DIR_PREFIX}{}", Uuid::new_v4()));
+        let payload_dir = work_dir.join("payload");
+        fs::create_dir_all(&payload_dir).unwrap();
+        let helper_exe = payload_dir.join(PORTABLE_EXE);
+        fs::write(&helper_exe, b"new-exe").unwrap();
+
+        let target_dir = test_dir("portable-target");
+        let target_exe = target_dir.join(PORTABLE_EXE);
+        fs::write(&target_exe, b"old-exe").unwrap();
+        fs::write(target_dir.join(PORTABLE_MARKER), b"").unwrap();
+
+        let valid_args = vec![
+            helper_exe.clone().into_os_string(),
+            OsString::from(HELPER_FLAG),
+            OsString::from("1234"),
+            target_exe.clone().into_os_string(),
+            work_dir.clone().into_os_string(),
+        ];
+        assert_eq!(
+            validate_helper_args(&valid_args, &helper_exe).unwrap(),
+            (1234, target_exe.clone(), work_dir.clone())
+        );
+
+        // 1. 参数不足
+        assert!(validate_helper_args(&valid_args[..4], &helper_exe).is_err());
+
+        // 2. 非法 PID / PID = 0
+        let mut bad_pid = valid_args.clone();
+        bad_pid[2] = OsString::from("not-a-pid");
+        assert!(validate_helper_args(&bad_pid, &helper_exe).is_err());
+        bad_pid[2] = OsString::from("0");
+        assert!(validate_helper_args(&bad_pid, &helper_exe).is_err());
+
+        // 3. work_dir 不符合前缀/父目录规范
+        let mut bad_work = valid_args.clone();
+        bad_work[4] = target_dir.clone().into_os_string();
+        assert!(validate_helper_args(&bad_work, &helper_exe).is_err());
+
+        // 4. 目标文件不存在
+        let mut missing_target = valid_args.clone();
+        missing_target[3] = target_dir.join("missing.exe").into_os_string();
+        assert!(validate_helper_args(&missing_target, &helper_exe).is_err());
+
+        // 5. 目标目录缺少 portable.flag
+        let non_portable_dir = test_dir("non-portable-target");
+        let non_portable_exe = non_portable_dir.join(PORTABLE_EXE);
+        fs::write(&non_portable_exe, b"exe").unwrap();
+        let mut no_marker = valid_args.clone();
+        no_marker[3] = non_portable_exe.clone().into_os_string();
+        assert!(validate_helper_args(&no_marker, &helper_exe).is_err());
+
+        // 6. current_exe 不在 work_dir/payload 下
+        assert!(validate_helper_args(&valid_args, &target_exe).is_err());
+
+        fs::remove_dir_all(non_portable_dir).unwrap();
+        fs::remove_dir_all(target_dir).unwrap();
+        fs::remove_dir_all(work_dir).unwrap();
     }
 }
