@@ -7,7 +7,7 @@ Unicode true
 SetCompressor /SOLID lzma
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.8.7"
+  !define APP_VERSION "0.9.0"
 !endif
 !ifndef BINARY_PATH
   !define BINARY_PATH "..\..\..\target\release\miniserve-gui.exe"

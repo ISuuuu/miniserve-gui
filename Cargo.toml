@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/miniserve-core", "crates/miniserve-app", "crates/release-tool"]
 
 [workspace.package]
-version = "0.8.7"
+version = "0.9.0"
 edition = "2021"
 authors = ["kim"]
 license = "MIT"
