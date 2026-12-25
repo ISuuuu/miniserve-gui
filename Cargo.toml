@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/miniserve-core", "crates/miniserve-app"]
+exclude = ["src-tauri"]
+
+[workspace.package]
+version = "0.8.2"
+edition = "2021"
+authors = ["kim"]
+license = "MIT"
+description = "A lightweight cross-platform file sharing GUI for miniserve"
+
+[profile.release]
+strip = true
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+panic = "abort"

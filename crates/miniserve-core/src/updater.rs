@@ -1,0 +1,482 @@
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use log::info;
+use serde::Deserialize;
+
+use crate::http::{fetch_url_with_fallback, get_effective_proxy, stream_response_to_file};
+use crate::state::{AppEvent, EventSender};
+
+pub const UPDATER_ENDPOINT: &str =
+    "https://github.com/ISuuuu/miniserve-gui/releases/latest/download/latest.json";
+
+/// 与旧版 tauri.conf.json plugins.updater.pubkey 完全一致（Key ID: 83B99EDB1151390B）
+pub const UPDATER_PUBKEY_B64: &str =
+    "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgzQjk5RURCMTE1MTM5MEIKUldRTE9WRVIyNTY1Z3pVZWRIQzh1bythRWZ3bWJsdTdoeS9uUTEvL0ZBa3I1bXZEd1o3cWpRbTYK";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageType {
+    Installer,
+    Portable,
+    AppImage,
+    Deb,
+    Unknown,
+}
+
+impl PackageType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PackageType::Installer => "installer",
+            PackageType::Portable => "portable",
+            PackageType::AppImage => "appimage",
+            PackageType::Deb => "deb",
+            PackageType::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AvailableUpdate {
+    pub version: String,
+    pub notes: String,
+    pub pub_date: String,
+    pub url: String,
+    pub signature: String,
+    pub platform_key: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOutcome {
+    /// 后台更新器/helper 已拉起，调用方必须立即退出当前进程以释放文件锁
+    ExitImmediately,
+    /// Linux deb 或 macOS 覆盖完成后需重新拉起自身
+    RestartRequired,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateManifest {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    pub_date: String,
+    #[serde(default)]
+    date: String,
+    #[serde(default)]
+    platforms: std::collections::HashMap<String, PlatformEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlatformEntry {
+    url: String,
+    #[serde(default)]
+    signature: String,
+}
+
+pub fn get_package_type() -> PackageType {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var("APPIMAGE").is_ok() {
+            return PackageType::AppImage;
+        }
+        return PackageType::Deb;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if crate::utils::is_portable() {
+            return PackageType::Portable;
+        }
+        PackageType::Installer
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    PackageType::Unknown
+}
+
+pub fn current_platform_key(package_type: PackageType) -> String {
+    let os = match std::env::consts::OS {
+        "windows" => "windows",
+        "macos" => "darwin",
+        _ => "linux",
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "aarch64",
+        _ => "x86_64",
+    };
+    if package_type == PackageType::Portable {
+        format!("{os}-{arch}-portable")
+    } else {
+        format!("{os}-{arch}")
+    }
+}
+
+/// 比较主版本号（忽略 `v` 前缀与预发布后缀），语义与原前端 `isNewerVersion` 一致。
+pub fn is_newer_version(remote: &str, current: &str) -> bool {
+    let clean_remote = remote.trim().trim_start_matches('v').trim();
+    let clean_current = current.trim().trim_start_matches('v').trim();
+    if clean_remote.is_empty() || clean_current.is_empty() {
+        return false;
+    }
+
+    let r_main = clean_remote.split('-').next().unwrap_or("");
+    let c_main = clean_current.split('-').next().unwrap_or("");
+
+    let r_parts: Vec<u64> = r_main
+        .split('.')
+        .map(|n| n.parse::<u64>().unwrap_or(0))
+        .collect();
+    let c_parts: Vec<u64> = c_main
+        .split('.')
+        .map(|n| n.parse::<u64>().unwrap_or(0))
+        .collect();
+    let max_len = r_parts.len().max(c_parts.len());
+
+    for i in 0..max_len {
+        let r = *r_parts.get(i).unwrap_or(&0);
+        let c = *c_parts.get(i).unwrap_or(&0);
+        if r > c {
+            return true;
+        }
+        if r < c {
+            return false;
+        }
+    }
+    false
+}
+
+/// 将 base64 编码的 minisign 文本解码为明文字符串；若已经是明文则原样返回。
+pub fn base64_to_string(s: &str) -> Result<String, String> {
+    use base64::Engine;
+    let trimmed = s.trim();
+    if trimmed.starts_with("untrusted comment:") {
+        return Ok(trimmed.to_string());
+    }
+    let s_clean: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(&s_clean)
+        .map_err(|e| format!("BASE64_DECODE_FAILED:{}", e))?;
+    String::from_utf8(decoded).map_err(|e| format!("UTF8_DECODE_FAILED:{}", e))
+}
+
+/// 验证下载文件的 minisign 签名。
+pub fn verify_signature(data: &[u8], signature_b64: &str, pubkey_b64: &str) -> Result<(), String> {
+    use minisign_verify::{PublicKey, Signature};
+    let pubkey_str =
+        base64_to_string(pubkey_b64).map_err(|e| format!("PUBKEY_PARSE_FAILED:{}", e))?;
+    let public_key =
+        PublicKey::decode(&pubkey_str).map_err(|e| format!("PUBKEY_PARSE_FAILED:{}", e))?;
+
+    let sig_str =
+        base64_to_string(signature_b64).map_err(|e| format!("SIGNATURE_PARSE_FAILED:{}", e))?;
+    let signature =
+        Signature::decode(&sig_str).map_err(|e| format!("SIGNATURE_PARSE_FAILED:{}", e))?;
+
+    public_key
+        .verify(data, &signature, true)
+        .map_err(|_| "SIGNATURE_INVALID".into())
+}
+
+pub async fn fetch_update_manifest(url: &str) -> Result<serde_json::Value, String> {
+    let effective_proxy = get_effective_proxy();
+    let response = fetch_url_with_fallback(url, effective_proxy.as_deref(), false, None).await?;
+    if !response.status().is_success() {
+        return Err(format!("MANIFEST_FETCH_FAILED:{}", response.status()));
+    }
+    response
+        .json()
+        .await
+        .map_err(|e| format!("MANIFEST_PARSE_FAILED:{}", e))
+}
+
+pub async fn check_for_update(current_version: &str) -> Result<Option<AvailableUpdate>, String> {
+    let json = fetch_update_manifest(UPDATER_ENDPOINT).await?;
+    let manifest: UpdateManifest =
+        serde_json::from_value(json).map_err(|e| format!("MANIFEST_PARSE_FAILED:{}", e))?;
+
+    let latest_version = manifest.version.trim().trim_start_matches('v').to_string();
+    if latest_version.is_empty() || !is_newer_version(&latest_version, current_version) {
+        return Ok(None);
+    }
+
+    let pkg_type = get_package_type();
+    let platform_key = current_platform_key(pkg_type);
+    let (url, signature) = manifest
+        .platforms
+        .get(&platform_key)
+        .map(|entry| (entry.url.clone(), entry.signature.clone()))
+        .unwrap_or_default();
+
+    let notes = if !manifest.notes.is_empty() {
+        manifest.notes
+    } else {
+        manifest.body
+    };
+    let pub_date = if !manifest.pub_date.is_empty() {
+        manifest.pub_date
+    } else {
+        manifest.date
+    };
+
+    Ok(Some(AvailableUpdate {
+        version: latest_version,
+        notes,
+        pub_date,
+        url,
+        signature,
+        platform_key,
+    }))
+}
+
+#[cfg(target_os = "linux")]
+fn run_pkexec_appimage_replace(
+    target_path: &str,
+    source_path: &str,
+    final_path: &str,
+) -> Result<std::process::Output, String> {
+    std::process::Command::new("pkexec")
+        .args([
+            "sh",
+            "-c",
+            "set -e; rm -f -- \"$1\"; cp -- \"$2\" \"$3\"",
+            "miniserve-gui-update",
+            target_path,
+            source_path,
+            final_path,
+        ])
+        .output()
+        .map_err(|e| format!("PKEXEC_FAILED:{}", e))
+}
+
+pub async fn download_and_install_update(
+    update: &AvailableUpdate,
+    events: Option<EventSender>,
+) -> Result<InstallOutcome, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var("APPIMAGE").is_err() {
+            return Err("NON_PORTABLE_INSTALL".into());
+        }
+    }
+
+    if update.url.is_empty() {
+        return Err(format!("PLATFORM_NOT_AVAILABLE:{}", update.platform_key));
+    }
+
+    #[cfg(windows)]
+    if crate::utils::is_portable() {
+        crate::portable_updater::ensure_exe_dir_writable()?;
+    }
+
+    info!("开始下载更新 v{}: {}", update.version, update.url);
+    let effective_proxy = get_effective_proxy();
+
+    let response = fetch_url_with_fallback(
+        &update.url,
+        effective_proxy.as_deref(),
+        true,
+        Some(Duration::from_secs(30)),
+    )
+    .await?;
+
+    if !response.status().is_success() {
+        return Err(format!("DOWNLOAD_FAILED:HTTP {}", response.status()));
+    }
+
+    let ext = Path::new(update.url.rsplit('/').next().unwrap_or("update"))
+        .extension()
+        .unwrap_or(std::ffi::OsStr::new("exe"));
+    let temp_file = tempfile::Builder::new()
+        .prefix("miniserve-update-")
+        .suffix(&format!(".{}", ext.to_string_lossy()))
+        .tempfile_in(std::env::temp_dir())
+        .map_err(|e| format!("TEMP_FILE_FAILED:{}", e))?;
+
+    let file = temp_file
+        .reopen()
+        .map_err(|e| format!("TEMP_FILE_OPEN_FAILED:{}", e))?;
+    let mut last_emit = Instant::now();
+    let mut last_pct = 0.0_f64;
+
+    stream_response_to_file(response, file, move |_chunk, downloaded, total_size| {
+        let pct = if total_size > 0 {
+            (downloaded as f64 / total_size as f64) * 100.0
+        } else {
+            0.0
+        };
+        if last_emit.elapsed().as_millis() >= 80
+            || (pct - last_pct).abs() >= 1.0
+            || (total_size > 0 && downloaded == total_size)
+        {
+            last_emit = Instant::now();
+            last_pct = pct;
+            if let Some(ref tx) = events {
+                let _ = tx.send(AppEvent::UpdateDownloadProgress {
+                    downloaded,
+                    total: total_size,
+                });
+            }
+        }
+    })
+    .await?;
+
+    if update.signature.is_empty() {
+        return Err("SIGNATURE_MISSING".into());
+    }
+    let file_bytes = fs::read(temp_file.path()).map_err(|e| format!("READ_TEMP_FAILED:{}", e))?;
+    verify_signature(&file_bytes, &update.signature, UPDATER_PUBKEY_B64)?;
+    info!("签名验证通过");
+
+    let temp_path = temp_file.into_temp_path();
+    info!("更新已下载到: {:?}", temp_path);
+
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+
+        if crate::utils::is_portable() {
+            let staged = crate::portable_updater::stage_archive(&temp_path)?;
+            crate::portable_updater::apply_staged(&staged)?;
+            return Ok(InstallOutcome::ExitImmediately);
+        }
+
+        let install_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()));
+
+        let mut cmd = Command::new(&temp_path);
+        cmd.arg("/S").arg("/R");
+        if let Some(dir) = install_dir {
+            cmd.arg(format!("/D={}", dir.display()));
+        }
+
+        cmd.spawn()
+            .map_err(|e| format!("INSTALLER_LAUNCH_FAILED:{}", e))?;
+        info!("安装程序已启动，准备退出当前进程以释放文件锁");
+        Ok(InstallOutcome::ExitImmediately)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let source_path = temp_path.to_string_lossy().to_string();
+
+        let (output, relaunch_path) = if source_path.ends_with(".deb") {
+            info!("检测到 deb 文件，使用 dpkg 安装...");
+            let output = std::process::Command::new("pkexec")
+                .args(["dpkg", "-i", &source_path])
+                .output()
+                .map_err(|e| format!("PKEXEC_FAILED:{}", e))?;
+            (output, None)
+        } else {
+            info!("执行 AppImage 替换...");
+            let mut perms = fs::metadata(&temp_path)
+                .map_err(|e| e.to_string())?
+                .permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&temp_path, perms).map_err(|e| e.to_string())?;
+
+            let target_path = if let Ok(appimage_path) = std::env::var("APPIMAGE") {
+                appimage_path
+            } else {
+                std::env::current_exe()
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .to_string()
+            };
+
+            let target_path_buf = std::path::PathBuf::from(&target_path);
+            let target_dir = target_path_buf
+                .parent()
+                .ok_or_else(|| "APPIMAGE_PATH_INVALID".to_string())?;
+            let raw_name = update
+                .url
+                .rsplit('/')
+                .next()
+                .filter(|name| name.ends_with(".AppImage"))
+                .ok_or("APPIMAGE_URL_PARSE_FAILED")?;
+            let final_name = Path::new(raw_name)
+                .file_name()
+                .ok_or("APPIMAGE_NAME_INVALID")?;
+            let final_path = target_dir.join(final_name).to_string_lossy().to_string();
+
+            let output = run_pkexec_appimage_replace(&target_path, &source_path, &final_path)?;
+            (output, Some(final_path))
+        };
+
+        if output.status.success() {
+            info!("更新安装成功");
+            if let Some(path) = relaunch_path {
+                if let Err(e) = crate::autostart::sync_for_path(Path::new(&path)) {
+                    log::warn!("更新后同步开机自启路径失败: {}", e);
+                }
+                std::process::Command::new(&path)
+                    .spawn()
+                    .map_err(|e| format!("APPIMAGE_RELAUNCH_FAILED:{}", e))?;
+                Ok(InstallOutcome::ExitImmediately)
+            } else {
+                Ok(InstallOutcome::RestartRequired)
+            }
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            log::error!("pkexec 失败: {}", stderr);
+            Err(format!("INSTALL_FAILED:{}", stderr.trim()))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+
+        let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let target_path = current_exe.to_string_lossy().to_string();
+        fs::copy(&temp_path, &target_path).map_err(|e| format!("REPLACE_FAILED:{}", e))?;
+        Command::new("chmod")
+            .args(["+x", &target_path])
+            .status()
+            .ok();
+        Ok(InstallOutcome::RestartRequired)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_newer_version() {
+        assert!(is_newer_version("v0.9.0", "0.8.2"));
+        assert!(is_newer_version("1.0.0", "v0.9.9"));
+        assert!(is_newer_version("0.8.10", "0.8.2"));
+        assert!(!is_newer_version("v0.8.2", "0.8.2"));
+        assert!(!is_newer_version("0.8.1", "0.8.2"));
+        assert!(!is_newer_version("0.8.2-beta.1", "0.8.2"));
+        assert!(!is_newer_version("", "0.8.2"));
+    }
+
+    #[test]
+    fn test_pubkey_and_signature_decoding() {
+        let sig_b64 = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTE9WRVIyNTY1Z3c5d1VUZ2txLzY4QVVoR1lWK0YvYitaeEJnazArSDNHUkJrVmdPVzcxb0xpZ1gySEJvTEJvNG5BbEdmQmFqMHVnRVF0dmZLNEFNaTRKZ0tUclo1RFE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxMDAyMDE4CWZpbGU6bWluaXNlcnZlLWd1aV92MC44LjJfcG9ydGFibGVfeDY0LnppcApWSW0xSDJMUVlIY2pZVEZRR2NFbWxERkpSMEtIeWMxall6NEh1U2Q0UUdpR2I2UUx1ajNXNzJvQXk2bjRlTUQ2ZGNLdk9wak96UDV1R1BMS1pFY2ZBdz09Cg==";
+
+        let pubkey_str =
+            base64_to_string(UPDATER_PUBKEY_B64).expect("pubkey base64 decode should succeed");
+        let pubkey =
+            minisign_verify::PublicKey::decode(&pubkey_str).expect("pubkey decode should succeed");
+        assert_eq!(
+            pubkey.untrusted_comment(),
+            Some("untrusted comment: minisign public key: 83B99EDB1151390B")
+        );
+
+        let sig_str = base64_to_string(sig_b64).expect("sig base64 decode should succeed");
+        let sig = minisign_verify::Signature::decode(&sig_str).expect("sig decode should succeed");
+        assert_eq!(
+            sig.trusted_comment(),
+            "timestamp:1791002018\tfile:miniserve-gui_v0.8.2_portable_x64.zip"
+        );
+    }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "miniserve-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description.workspace = true
+
+[[bin]]
+name = "miniserve-gui"
+path = "src/main.rs"
+
+[dependencies]
+miniserve-core = { path = "../miniserve-core" }
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+open = "5"
+rfd = "0.18"
+single-instance = "0.3"
+log = "0.4"
+env_logger = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = "0.29"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
