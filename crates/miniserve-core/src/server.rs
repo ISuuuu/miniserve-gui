@@ -76,6 +76,7 @@ pub async fn start_server(
     // 在 child 移交给 state.child 之前，若提前返回 Err，确保终止并回收子进程，避免泄漏孤儿进程。
     struct ChildGuard<'a> {
         child: Option<std::process::Child>,
+        #[cfg_attr(not(windows), allow(dead_code))]
         state: &'a AppState,
     }
     impl Drop for ChildGuard<'_> {

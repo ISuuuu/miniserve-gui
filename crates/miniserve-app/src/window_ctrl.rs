@@ -27,9 +27,6 @@ pub fn hide_window(hwnd: Option<isize>) {
     }
 }
 
-#[cfg(not(windows))]
-pub fn hide_window(_hwnd: Option<isize>) {}
-
 #[cfg(windows)]
 pub fn show_window(hwnd: Option<isize>, window: &mut Window) {
     use std::ffi::c_void;
