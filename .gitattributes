@@ -1,0 +1,9 @@
+# Linux 脚本、配置元数据与 CI 工作流必须保持 LF，避免换行符导致执行失败
+*.sh       text eol=lf
+*.desktop  text eol=lf
+*.xml      text eol=lf
+*.yml      text eol=lf
+
+# 二进制资源不做换行转换
+*.png      binary
+*.ico      binary
