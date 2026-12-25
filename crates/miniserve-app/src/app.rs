@@ -67,7 +67,7 @@ pub struct LogEntry {
 }
 
 pub enum UiMsg {
-    ShowWindow,
+    ShowWindow(Option<String>),
     QuitApp,
     CoreEvent(AppEvent),
     EngineChecked(Result<EngineStatus, String>),
@@ -275,7 +275,7 @@ pub fn handle_headless_msg(
     };
     let locale = snap.locale;
     match msg {
-        UiMsg::ShowWindow | UiMsg::QuitApp => {}
+        UiMsg::ShowWindow(_) | UiMsg::QuitApp => {}
         UiMsg::CoreEvent(event) => match event {
             AppEvent::EngineDownloadProgress(pct) => {
                 snap.engine_progress = pct.clamp(0.0, 100.0);
@@ -973,8 +973,8 @@ impl MiniserveApp {
 
     pub fn handle_msg(&mut self, msg: UiMsg, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match msg {
-            UiMsg::ShowWindow => {
-                show_window(self.window_hwnd, window);
+            UiMsg::ShowWindow(activation_token) => {
+                show_window(self.window_hwnd, window, activation_token.as_deref());
             }
             UiMsg::QuitApp => {
                 self.flush_pending_save();

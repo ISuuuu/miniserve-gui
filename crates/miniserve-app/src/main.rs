@@ -24,7 +24,7 @@ use crate::app::{
     SharedAppSnapshot, SharedTray, UiMsg,
 };
 use crate::tray::TrayController;
-use crate::window_ctrl::{extract_hwnd, show_window};
+use crate::window_ctrl::{activate_new_window, extract_hwnd, show_window};
 
 const BASE_WINDOW_WIDTH: f32 = 1100.0;
 const BASE_WINDOW_HEIGHT: f32 = 700.0;
@@ -48,6 +48,7 @@ fn open_main_window(
     cx: &mut App,
     show: bool,
     trigger_initial_probes: bool,
+    activation_token: Option<String>,
     shared: Arc<Mutex<SharedAppSnapshot>>,
     core_state: Arc<AppState>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -93,6 +94,7 @@ fn open_main_window(
         if let Ok(mut slot) = active_window_store.lock() {
             *slot = Some((handle, view.clone()));
         }
+        activate_new_window(window, activation_token.as_deref());
         // 在窗口句柄注册完成之后再发起启动探测，防止探测结果抢在窗口注册前被 headless 分支消费
         if trigger_initial_probes {
             spawn_check_engine(core_state_probe, runtime_probe.clone(), tx_probe.clone());
@@ -145,12 +147,16 @@ fn spawn_app_message_loop(
                     cx.update(|cx| cx.quit());
                     break;
                 }
-                UiMsg::ShowWindow => {
+                UiMsg::ShowWindow(activation_token) => {
                     let existing = active_window.lock().ok().and_then(|s| s.clone());
                     let shown = match existing {
                         Some((handle, _)) => handle
                             .update(cx, |_, window, _| {
-                                show_window(extract_hwnd(window), window);
+                                show_window(
+                                    extract_hwnd(window),
+                                    window,
+                                    activation_token.as_deref(),
+                                );
                             })
                             .is_ok(),
                         None => false,
@@ -171,6 +177,7 @@ fn spawn_app_message_loop(
                                 cx,
                                 true,
                                 false,
+                                activation_token,
                                 shared,
                                 core_state,
                                 runtime,
@@ -243,9 +250,11 @@ fn main() {
 
     let (tx, rx) = async_channel::unbounded::<UiMsg>();
     let tx_wake = tx.clone();
-    let Some(_instance_guard) = single_instance::acquire_or_wake(is_autostart, move || {
-        let _ = tx_wake.send_blocking(UiMsg::ShowWindow);
-    }) else {
+    let Some(_instance_guard) =
+        single_instance::acquire_or_wake(is_autostart, move |activation_token| {
+            let _ = tx_wake.send_blocking(UiMsg::ShowWindow(activation_token));
+        })
+    else {
         return;
     };
 
@@ -279,8 +288,8 @@ fn main() {
             let tray_handle = match TrayController::new(
                 text(initial_locale, "tray.show"),
                 text(initial_locale, "tray.quit"),
-                move || {
-                    let _ = tx_show.send_blocking(UiMsg::ShowWindow);
+                move |activation_token| {
+                    let _ = tx_show.send_blocking(UiMsg::ShowWindow(activation_token));
                 },
                 move || {
                     let _ = tx_quit.send_blocking(UiMsg::QuitApp);
@@ -315,6 +324,7 @@ fn main() {
                     cx,
                     !silent_launch,
                     true,
+                    None,
                     shared.clone(),
                     core_state.clone(),
                     runtime.clone(),

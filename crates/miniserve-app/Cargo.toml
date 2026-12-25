@@ -28,6 +28,10 @@ tray-icon = { version = "0.29", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
+ksni = { version = "0.3", default-features = false }
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
