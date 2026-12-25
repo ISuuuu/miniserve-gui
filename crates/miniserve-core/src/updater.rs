@@ -120,6 +120,40 @@ pub fn format_nsis_dir_arg(dir: &Path) -> String {
     format!("/D={}", dir.display())
 }
 
+/// 构造 NSIS 静默升级命令行参数字符串（`/D=` 必须位于末尾且不加双引号）。
+pub fn format_nsis_installer_params(install_dir: Option<&Path>) -> String {
+    match install_dir {
+        Some(dir) => format!("/S /R {}", format_nsis_dir_arg(dir)),
+        None => "/S /R".to_string(),
+    }
+}
+
+/// 清理超过 24 小时的过期临时安装包（`miniserve-update-*`）。
+pub fn cleanup_stale_update_temps() {
+    const PREFIX: &str = "miniserve-update-";
+    const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_stale_file = entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(PREFIX))
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age >= MAX_AGE);
+        if is_stale_file {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// 比较主版本号（忽略 `v` 前缀与预发布后缀），语义与原前端 `isNewerVersion` 一致。
 pub fn is_newer_version(remote: &str, current: &str) -> bool {
     let clean_remote = remote.trim().trim_start_matches('v').trim();
@@ -237,6 +271,48 @@ pub async fn check_for_update(current_version: &str) -> Result<Option<AvailableU
     }))
 }
 
+#[cfg(windows)]
+fn launch_windows_installer(
+    installer_path: &Path,
+    install_dir: Option<&Path>,
+) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    fn to_wide_null(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let verb = to_wide_null(std::ffi::OsStr::new("runas"));
+    let file = to_wide_null(installer_path.as_os_str());
+    let params_str = format_nsis_installer_params(install_dir);
+    let params = to_wide_null(std::ffi::OsStr::new(&params_str));
+
+    // ShellExecuteW 可触发 UAC 提权对话框启动 requireAdministrator 安装器，
+    // 避免 Command::spawn() 直接报错 ERROR_ELEVATION_REQUIRED (740)。
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR(params.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result.0 as isize;
+    if code <= 32 {
+        return Err(if code == 5 || code == 1223 {
+            format!("INSTALLER_LAUNCH_FAILED:UAC 权限提升被取消或拒绝 (code={code})")
+        } else {
+            format!("INSTALLER_LAUNCH_FAILED:ShellExecuteW failed (code={code})")
+        });
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn run_pkexec_appimage_replace(
     target_path: &str,
@@ -247,7 +323,7 @@ fn run_pkexec_appimage_replace(
         .args([
             "sh",
             "-c",
-            "set -e; rm -f -- \"$1\"; cp -- \"$2\" \"$3\"",
+            "set -e; rm -f -- \"$1\"; install -m 0755 -- \"$2\" \"$3\"",
             "miniserve-gui-update",
             target_path,
             source_path,
@@ -255,6 +331,40 @@ fn run_pkexec_appimage_replace(
         ])
         .output()
         .map_err(|e| format!("PKEXEC_FAILED:{}", e))
+}
+
+#[cfg(target_os = "linux")]
+fn try_replace_appimage_unprivileged(
+    target_path: &Path,
+    source_path: &Path,
+    final_path: &Path,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let target_dir = final_path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid target dir")
+    })?;
+    let staged_path = target_dir.join(format!(
+        ".miniserve-update-new-{}.AppImage",
+        uuid::Uuid::new_v4()
+    ));
+
+    let result = (|| -> std::io::Result<()> {
+        fs::copy(source_path, &staged_path)?;
+        let mut perms = fs::metadata(&staged_path)?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&staged_path, perms)?;
+        fs::rename(&staged_path, final_path)?;
+        if target_path != final_path {
+            let _ = fs::remove_file(target_path);
+        }
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&staged_path);
+    }
+    result
 }
 
 pub async fn download_and_install_update(
@@ -341,17 +451,13 @@ pub async fn download_and_install_update(
     .await
     .map_err(|e| format!("READ_TEMP_FAILED:{e}"))??;
     info!("签名验证通过");
-
-    let temp_path = temp_file.into_temp_path();
-    info!("更新已下载到: {:?}", temp_path);
+    info!("更新已下载到: {:?}", temp_file.path());
 
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-
         if crate::utils::is_portable() {
-            let staged = crate::portable_updater::stage_archive(&temp_path)?;
+            // stage_archive 已解压到独立 work_dir，temp_file 随后 drop 清理原始 zip
+            let staged = crate::portable_updater::stage_archive(temp_file.path())?;
             crate::portable_updater::apply_staged(&staged)?;
             return Ok(InstallOutcome::ExitImmediately);
         }
@@ -360,15 +466,16 @@ pub async fn download_and_install_update(
             .ok()
             .and_then(|p| p.parent().map(|p| p.to_path_buf()));
 
-        let mut cmd = Command::new(&temp_path);
-        cmd.arg("/S").arg("/R");
-        if let Some(dir) = install_dir {
-            // NSIS 要求 /D= 位于参数末尾且不被双引号包裹，故必须使用 raw_arg
-            cmd.raw_arg(format_nsis_dir_arg(&dir));
+        // ShellExecuteW 为异步拉起，必须保留临时安装包直至安装程序自行运行完毕
+        let (_, installer_path) = temp_file
+            .keep()
+            .map_err(|e| format!("TEMP_FILE_FAILED:{}", e.error))?;
+
+        if let Err(err) = launch_windows_installer(&installer_path, install_dir.as_deref()) {
+            let _ = fs::remove_file(&installer_path);
+            return Err(err);
         }
 
-        cmd.spawn()
-            .map_err(|e| format!("INSTALLER_LAUNCH_FAILED:{}", e))?;
         info!("安装程序已启动，准备退出当前进程以释放文件锁");
         Ok(InstallOutcome::ExitImmediately)
     }
@@ -377,84 +484,83 @@ pub async fn download_and_install_update(
     {
         use std::os::unix::fs::PermissionsExt;
 
+        let temp_path = temp_file.into_temp_path();
         let source_path = temp_path.to_string_lossy().to_string();
 
-        let (output, relaunch_path) = if source_path.ends_with(".deb") {
-            info!("检测到 deb 文件，使用 dpkg 安装...");
-            let output = tokio::task::spawn_blocking(move || {
-                std::process::Command::new("pkexec")
-                    .args(["dpkg", "-i", &source_path])
-                    .output()
-                    .map_err(|e| format!("PKEXEC_FAILED:{}", e))
+        info!("执行 AppImage 替换...");
+        let mut perms = fs::metadata(&temp_path)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&temp_path, perms).map_err(|e| e.to_string())?;
+
+        let target_path = if let Ok(appimage_path) = std::env::var("APPIMAGE") {
+            appimage_path
+        } else {
+            std::env::current_exe()
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .to_string()
+        };
+
+        let target_path_buf = std::path::PathBuf::from(&target_path);
+        let target_dir = target_path_buf
+            .parent()
+            .ok_or_else(|| "APPIMAGE_PATH_INVALID".to_string())?;
+        let raw_name = update
+            .url
+            .rsplit('/')
+            .next()
+            .filter(|name| name.ends_with(".AppImage"))
+            .ok_or("APPIMAGE_URL_PARSE_FAILED")?;
+        let final_name = Path::new(raw_name)
+            .file_name()
+            .ok_or("APPIMAGE_NAME_INVALID")?;
+        let final_path_buf = target_dir.join(final_name);
+        let final_path = final_path_buf.to_string_lossy().to_string();
+
+        // 优先尝试普通用户直接替换（保留文件属主），仅在无权限时回退 pkexec
+        let replaced_unprivileged = {
+            let target_bg = target_path_buf.clone();
+            let source_bg = temp_path.to_path_buf();
+            let final_bg = final_path_buf.clone();
+            tokio::task::spawn_blocking(move || {
+                try_replace_appimage_unprivileged(&target_bg, &source_bg, &final_bg)
             })
             .await
-            .map_err(|e| format!("INSTALL_FAILED:{e}"))??;
-            (output, None)
-        } else {
-            info!("执行 AppImage 替换...");
-            let mut perms = fs::metadata(&temp_path)
-                .map_err(|e| e.to_string())?
-                .permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&temp_path, perms).map_err(|e| e.to_string())?;
+            .map_err(|e| format!("INSTALL_FAILED:{e}"))?
+        };
 
-            let target_path = if let Ok(appimage_path) = std::env::var("APPIMAGE") {
-                appimage_path
-            } else {
-                std::env::current_exe()
-                    .map_err(|e| e.to_string())?
-                    .to_string_lossy()
-                    .to_string()
-            };
-
-            let target_path_buf = std::path::PathBuf::from(&target_path);
-            let target_dir = target_path_buf
-                .parent()
-                .ok_or_else(|| "APPIMAGE_PATH_INVALID".to_string())?;
-            let raw_name = update
-                .url
-                .rsplit('/')
-                .next()
-                .filter(|name| name.ends_with(".AppImage"))
-                .ok_or("APPIMAGE_URL_PARSE_FAILED")?;
-            let final_name = Path::new(raw_name)
-                .file_name()
-                .ok_or("APPIMAGE_NAME_INVALID")?;
-            let final_path = target_dir.join(final_name).to_string_lossy().to_string();
-
+        if let Err(err) = replaced_unprivileged {
+            log::warn!("普通权限替换 AppImage 失败 ({err})，回退到 pkexec");
             let final_path_bg = final_path.clone();
             let output = tokio::task::spawn_blocking(move || {
                 run_pkexec_appimage_replace(&target_path, &source_path, &final_path_bg)
             })
             .await
             .map_err(|e| format!("INSTALL_FAILED:{e}"))??;
-            (output, Some(final_path))
-        };
-
-        if output.status.success() {
-            info!("更新安装成功");
-            if let Some(path) = relaunch_path {
-                if let Err(e) = crate::autostart::sync_for_path(Path::new(&path)) {
-                    log::warn!("更新后同步开机自启路径失败: {}", e);
-                }
-                std::process::Command::new(&path)
-                    .spawn()
-                    .map_err(|e| format!("APPIMAGE_RELAUNCH_FAILED:{}", e))?;
-                Ok(InstallOutcome::ExitImmediately)
-            } else {
-                Ok(InstallOutcome::RestartRequired)
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                log::error!("pkexec 失败: {}", stderr);
+                return Err(format!("INSTALL_FAILED:{}", stderr.trim()));
             }
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            log::error!("pkexec 失败: {}", stderr);
-            Err(format!("INSTALL_FAILED:{}", stderr.trim()))
         }
+
+        info!("更新安装成功");
+        if let Err(e) = crate::autostart::sync_for_path(Path::new(&final_path)) {
+            log::warn!("更新后同步开机自启路径失败: {}", e);
+        }
+        std::process::Command::new(&final_path)
+            .spawn()
+            .map_err(|e| format!("APPIMAGE_RELAUNCH_FAILED:{}", e))?;
+        Ok(InstallOutcome::ExitImmediately)
     }
 
     #[cfg(target_os = "macos")]
     {
         use std::process::Command;
 
+        let temp_path = temp_file.into_temp_path();
         let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let target_path = current_exe.to_string_lossy().to_string();
         fs::copy(&temp_path, &target_path).map_err(|e| format!("REPLACE_FAILED:{}", e))?;
@@ -477,6 +583,16 @@ mod tests {
         assert_eq!(arg, r"/D=C:\Program Files\miniserve-gui");
         assert!(!arg.starts_with('"'));
         assert!(!arg.ends_with('"'));
+    }
+
+    #[test]
+    fn test_format_nsis_installer_params() {
+        let dir = Path::new(r"C:\Program Files\miniserve-gui");
+        assert_eq!(
+            format_nsis_installer_params(Some(dir)),
+            r"/S /R /D=C:\Program Files\miniserve-gui"
+        );
+        assert_eq!(format_nsis_installer_params(None), "/S /R");
     }
 
     #[test]

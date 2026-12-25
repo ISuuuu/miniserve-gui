@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use async_channel::{Receiver, Sender};
 use gpui_kit::*;
 use miniserve_core::autostart;
-use miniserve_core::config::load_config;
+use miniserve_core::config::{load_config, save_config};
 use miniserve_core::i18n::{resolve_locale, text};
 use miniserve_core::state::AppState;
 
@@ -30,6 +30,7 @@ use crate::window_ctrl::{extract_hwnd, show_window};
 fn open_main_window(
     cx: &mut App,
     show: bool,
+    trigger_initial_probes: bool,
     shared: Arc<Mutex<SharedAppSnapshot>>,
     core_state: Arc<AppState>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -41,6 +42,8 @@ fn open_main_window(
     let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(820.0), px(580.0))),
+        app_id: Some("miniserve-gui".into()),
         titlebar: Some(TitlebarOptions {
             title: Some("miniserve-gui".into()),
             ..Default::default()
@@ -51,6 +54,9 @@ fn open_main_window(
     };
 
     let active_window_store = active_window.clone();
+    let core_state_probe = core_state.clone();
+    let runtime_probe = runtime.clone();
+    let tx_probe = tx.clone();
     gpui_kit::open_window(options, cx, move |window, cx| {
         let handle = window.window_handle();
         let view = cx.new(|cx| {
@@ -68,6 +74,11 @@ fn open_main_window(
         });
         if let Ok(mut slot) = active_window_store.lock() {
             *slot = Some((handle, view.clone()));
+        }
+        // 在窗口句柄注册完成之后再发起启动探测，防止探测结果抢在窗口注册前被 headless 分支消费
+        if trigger_initial_probes {
+            spawn_check_engine(core_state_probe, runtime_probe.clone(), tx_probe.clone());
+            spawn_check_update(runtime_probe, tx_probe, true);
         }
         view
     })
@@ -90,6 +101,26 @@ fn spawn_app_message_loop(
         while let Ok(msg) = rx.recv().await {
             match msg {
                 UiMsg::QuitApp => {
+                    let existing = active_window.lock().ok().and_then(|s| s.clone());
+                    let flushed_via_window = existing
+                        .and_then(|(handle, view)| {
+                            handle
+                                .update(cx, |_, _, cx| {
+                                    view.update(cx, |this, _| this.flush_pending_save());
+                                })
+                                .ok()
+                        })
+                        .is_some();
+                    if !flushed_via_window {
+                        if let Ok(mut snap) = shared.lock() {
+                            if snap.config_dirty {
+                                snap.config_dirty = false;
+                                if let Err(e) = save_config(&snap.config) {
+                                    log::error!("退出前保存配置失败: {e}");
+                                }
+                            }
+                        }
+                    }
                     is_quitting.store(true, Ordering::SeqCst);
                     tray.borrow_mut().take();
                     let _ = core_state.kill_child();
@@ -121,6 +152,7 @@ fn spawn_app_message_loop(
                             open_main_window(
                                 cx,
                                 true,
+                                false,
                                 shared,
                                 core_state,
                                 runtime,
@@ -133,10 +165,17 @@ fn spawn_app_message_loop(
                     }
                 }
                 other => {
+                    let mut pending = Some(other);
                     let existing = active_window.lock().ok().and_then(|s| s.clone());
                     if let Some((handle, view)) = existing {
                         let res = handle.update(cx, |_, window, cx| {
-                            view.update(cx, |this, cx| this.handle_msg(other, window, cx))
+                            view.update(cx, |this, cx| {
+                                if let Some(m) = pending.take() {
+                                    this.handle_msg(m, window, cx)
+                                } else {
+                                    false
+                                }
+                            })
                         });
                         if let Ok(should_quit) = res {
                             if should_quit {
@@ -144,12 +183,13 @@ fn spawn_app_message_loop(
                             }
                             continue;
                         }
-                        // 窗口已失效，清除句柄
+                        // 窗口已失效，清除句柄并回退到 headless 处理，避免消息丢失
                         if let Ok(mut s) = active_window.lock() {
                             *s = None;
                         }
-                    } else {
-                        handle_headless_msg(other, &shared, &core_state, &runtime, &tx, &tray);
+                    }
+                    if let Some(unhandled) = pending {
+                        handle_headless_msg(unhandled, &shared, &core_state, &runtime, &tx, &tray);
                     }
                 }
             }
@@ -214,10 +254,6 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            gpui_kit::component::Theme::update(cx, |theme| {
-                theme.notification.placement = Anchor::TopCenter;
-                theme.notification.margins.top = px(56.0);
-            });
 
             // 初始化系统托盘（应用生命周期内常驻，退出时显式销毁避免残留幽灵图标）
             let tx_show = tx.clone();
@@ -254,16 +290,13 @@ fn main() {
                 active_window.clone(),
             );
 
-            // 一次性后台探测：引擎状态与静默检查更新
-            spawn_check_engine(core_state.clone(), runtime.clone(), tx.clone());
-            spawn_check_update(runtime.clone(), tx.clone(), true);
-
             // Windows 保持隐藏窗口以复用 HWND；非 Windows 静默启动时暂不创建窗口，点击托盘后再打开
             let should_open_window = cfg!(windows) || !silent_launch;
             if should_open_window {
                 open_main_window(
                     cx,
                     !silent_launch,
+                    true,
                     shared.clone(),
                     core_state.clone(),
                     runtime.clone(),
@@ -272,6 +305,10 @@ fn main() {
                     tray.clone(),
                     active_window.clone(),
                 );
+            } else {
+                // 无窗口静默启动时直接发起后台探测
+                spawn_check_engine(core_state.clone(), runtime.clone(), tx.clone());
+                spawn_check_update(runtime.clone(), tx.clone(), true);
             }
         });
 }

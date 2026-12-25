@@ -160,6 +160,7 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "status.qrHint" => "鼠标悬停地址查看二维码",
 
             "log.title" => "运行日志",
+            "log.copy" => "复制",
             "log.clear" => "清空",
             "log.empty" => "暂无日志",
 
@@ -170,6 +171,8 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "messages.startingService" => "正在启动服务...",
             "messages.stoppingService" => "正在停止服务...",
             "messages.serviceStopped" => "服务已停止",
+            "messages.serviceExitedUnexpectedly" => "服务进程已意外退出",
+            "messages.logsCopied" => "日志已复制",
             "messages.linkCopied" => "链接已复制",
             "messages.copyFailed" => "复制失败",
 
@@ -280,6 +283,7 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "status.qrHint" => "Hover over address to show QR code",
 
             "log.title" => "Logs",
+            "log.copy" => "Copy",
             "log.clear" => "Clear",
             "log.empty" => "No logs",
 
@@ -290,6 +294,8 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "messages.startingService" => "Starting service...",
             "messages.stoppingService" => "Stopping service...",
             "messages.serviceStopped" => "Service stopped",
+            "messages.serviceExitedUnexpectedly" => "Service process exited unexpectedly",
+            "messages.logsCopied" => "Logs copied",
             "messages.linkCopied" => "Link copied",
             "messages.copyFailed" => "Copy failed",
 
@@ -304,6 +310,13 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "update.packageType.portable" => "Windows Portable",
             _ => "",
         },
+    }
+}
+
+pub fn format_url_scroll_hint(locale: Locale, count: usize) -> String {
+    match locale {
+        Locale::ZhCn => format!("共 {count} 个地址，可上下滚动查看更多"),
+        Locale::En => format!("{count} addresses — scroll to view more"),
     }
 }
 
@@ -409,10 +422,25 @@ mod tests {
             "settings.modalSubtitle",
             "about.githubRepo",
             "about.upstream",
+            "log.copy",
+            "messages.logsCopied",
+            "messages.serviceExitedUnexpectedly",
         ];
         for key in keys {
             assert!(!text(Locale::ZhCn, key).is_empty(), "missing zh-CN: {key}");
             assert!(!text(Locale::En, key).is_empty(), "missing en: {key}");
         }
+    }
+
+    #[test]
+    fn test_format_url_scroll_hint() {
+        assert_eq!(
+            format_url_scroll_hint(Locale::ZhCn, 5),
+            "共 5 个地址，可上下滚动查看更多"
+        );
+        assert_eq!(
+            format_url_scroll_hint(Locale::En, 5),
+            "5 addresses — scroll to view more"
+        );
     }
 }

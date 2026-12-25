@@ -141,7 +141,9 @@ pub fn render_config_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -
                                     cx.stop_propagation();
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if !this.config.path_history.is_empty() {
+                                    if this.config.path_history.is_empty() {
+                                        this.pick_folder(cx);
+                                    } else {
                                         this.path_history_open = !this.path_history_open;
                                         cx.notify();
                                     }
@@ -196,7 +198,8 @@ pub fn render_config_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -
                                     .flex_col()
                                     .gap(px(2.0))
                                     .children(history.into_iter().enumerate().map(|(i, item)| {
-                                        let is_active = item == cur;
+                                        let is_active =
+                                            miniserve_core::utils::paths_equivalent(&item, &cur);
                                         let select_path = item.clone();
                                         let remove_path = item.clone();
                                         div()

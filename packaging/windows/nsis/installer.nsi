@@ -7,7 +7,7 @@ Unicode true
 SetCompressor /SOLID lzma
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.8.2"
+  !define APP_VERSION "0.8.7"
 !endif
 !ifndef BINARY_PATH
   !define BINARY_PATH "..\..\..\target\release\miniserve-gui.exe"
@@ -54,6 +54,13 @@ BrandingText "${PRODUCT_NAME}"
 Function .onInit
   SetRegView 64
   SetShellVarContext all
+  ; 若命令行未通过 /D= 指定自定义路径，从 64 位注册表回填旧版安装目录
+  ${If} $INSTDIR == "$PROGRAMFILES64\${PRODUCT_NAME}"
+    ReadRegStr $0 HKLM "${UNINSTKEY}" "InstallLocation"
+    ${If} $0 != ""
+      StrCpy $INSTDIR $0
+    ${EndIf}
+  ${EndIf}
   ; 非静默安装时支持弹出语言选择（静默升级自动跳过）
   ${IfNot} ${Silent}
     !insertmacro MUI_LANGDLL_DISPLAY
@@ -79,11 +86,12 @@ Section "MainSection" SEC01
     ${If} $0 != 0
       Goto wait_exit_done
     ${EndIf}
+    ; 只要升级前检测到有运行中的旧实例，静默升级完成后即自动拉起新版
+    StrCpy $R2 "1"
     IntOp $R3 $R3 + 1
     ${If} $R3 >= 4
       nsExec::ExecToStack 'taskkill /F /IM miniserve-gui.exe /T'
       Sleep 500
-      StrCpy $R2 "1"
       Goto wait_exit_done
     ${EndIf}
     Sleep 500
@@ -94,6 +102,9 @@ Section "MainSection" SEC01
   File "/oname=miniserve-gui.exe" "${BINARY_PATH}"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  ; 清理旧版可能在开始菜单根目录留下的单个快捷方式
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
 
   ; 快捷方式
   CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"

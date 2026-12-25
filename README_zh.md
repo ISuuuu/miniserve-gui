@@ -130,7 +130,8 @@ cargo build --release -p miniserve-app
 
 - 既有 `config.json` 与已下载的 `miniserve` 引擎完全兼容，存放路径保持不变。
 - 旧版 Tauri 发布版（Windows NSIS 安装版、Windows 便携版、Linux AppImage）均支持通过既有更新协议原地自动更新到 `gpui-kit` 新版。
-- **注意**：原保存在 WebView `localStorage` 中的 3 项偏好（**界面语言**、**深浅色主题**、**静默启动**）在去掉 WebView 后无法读取，首次升级会恢复默认值，之后统一持久化至 `config.json`。
+- **注意**：原保存在 WebView `localStorage` 中的 3 项偏好（**界面语言**、**深浅色主题**、**静默启动**）在去掉 WebView 后无法读取，首次升级会恢复默认值，之后统一持久化至 `config.json`。若旧版同时开启了「开机启动」与「静默启动」，升级后需在设置中重新开启「静默启动」。
+- **Linux 运行环境提示**：新版基于 `gpui-kit` GPU 渲染，Linux 下运行 `.AppImage` 或 `.deb` 需系统具备 `libvulkan1`（及可用 Vulkan 驱动，无独立 GPU / 虚拟机环境可安装 Mesa lavapipe / `mesa-vulkan-drivers`）以及 `libxkbcommon-x11-0`、`libxcb1`、`libwayland-client0`、`libfontconfig1`、`libdbus-1-3` 等基础库。
 
 ## 配置文件位置
 

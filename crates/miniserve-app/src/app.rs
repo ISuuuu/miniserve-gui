@@ -124,6 +124,7 @@ pub struct SharedAppSnapshot {
     pub update_progress: f64,
 
     pub save_debounce_gen: u64,
+    pub config_dirty: bool,
 }
 
 impl SharedAppSnapshot {
@@ -164,6 +165,7 @@ impl SharedAppSnapshot {
             update_downloading: false,
             update_progress: 0.0,
             save_debounce_gen: 0,
+            config_dirty: false,
         }
     }
 
@@ -287,6 +289,24 @@ pub fn handle_headless_msg(
                 snap.push_log(format!("Server event: {:?}", urls));
             }
             AppEvent::ServerStopped => {}
+            AppEvent::ServerProcessEnded(pid) => {
+                if snap.server_status.running
+                    && snap.server_status.pid == Some(pid)
+                    && core_state.reap_exited_child(pid)
+                {
+                    snap.server_status = ServerStatus {
+                        running: false,
+                        pid: None,
+                        url: None,
+                        urls: Vec::new(),
+                        port: None,
+                    };
+                    snap.server_urls.clear();
+                    snap.qr_images.clear();
+                    snap.qr_request_id = snap.qr_request_id.wrapping_add(1);
+                    snap.push_log(text(locale, "messages.serviceExitedUnexpectedly").to_string());
+                }
+            }
             AppEvent::ServerLogBatch(batch) => {
                 snap.push_logs(batch);
             }
@@ -329,6 +349,7 @@ pub fn handle_headless_msg(
                     snap.server_urls = urls.clone();
                     if add_path_history(&mut snap.config, &path) {
                         snap.save_debounce_gen = snap.save_debounce_gen.wrapping_add(1);
+                        snap.config_dirty = false;
                         if let Err(e) = save_config(&snap.config) {
                             log::error!("保存配置失败: {e}");
                         }
@@ -379,6 +400,7 @@ pub fn handle_headless_msg(
             snap.config.path = path.clone();
             add_path_history(&mut snap.config, &path);
             snap.save_debounce_gen = snap.save_debounce_gen.wrapping_add(1);
+            snap.config_dirty = false;
             if let Err(e) = save_config(&snap.config) {
                 log::error!("保存配置失败: {e}");
             }
@@ -402,11 +424,23 @@ pub fn handle_headless_msg(
             snap.update_downloading = false;
             match result {
                 Ok(InstallOutcome::ExitImmediately) => {
+                    if snap.config_dirty {
+                        snap.config_dirty = false;
+                        if let Err(e) = save_config(&snap.config) {
+                            log::error!("保存配置失败: {e}");
+                        }
+                    }
                     tray.borrow_mut().take();
                     let _ = core_state.kill_child();
                     std::process::exit(0);
                 }
                 Ok(InstallOutcome::RestartRequired) => {
+                    if snap.config_dirty {
+                        snap.config_dirty = false;
+                        if let Err(e) = save_config(&snap.config) {
+                            log::error!("保存配置失败: {e}");
+                        }
+                    }
                     if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).spawn();
                     }
@@ -424,6 +458,7 @@ pub fn handle_headless_msg(
             if !enabled && snap.config.silent_start {
                 snap.config.silent_start = false;
                 snap.save_debounce_gen = snap.save_debounce_gen.wrapping_add(1);
+                snap.config_dirty = false;
                 if let Err(e) = save_config(&snap.config) {
                     log::error!("保存配置失败: {e}");
                 }
@@ -435,6 +470,7 @@ pub fn handle_headless_msg(
         UiMsg::ClearCopyBadge { .. } => {}
         UiMsg::DebouncedSave(gen) => {
             if gen == snap.save_debounce_gen {
+                snap.config_dirty = false;
                 if let Err(e) = save_config(&snap.config) {
                     log::error!("保存配置失败: {e}");
                 }
@@ -470,6 +506,7 @@ pub struct MiniserveApp {
     pub qr_images: Vec<Option<Arc<Image>>>,
     pub qr_request_id: u64,
     pub hovered_url_idx: Option<usize>,
+    pub url_scroll_handle: ScrollHandle,
     pub copy_success: HashSet<usize>,
     copy_timers: std::collections::HashMap<usize, u64>,
 
@@ -502,14 +539,25 @@ pub struct MiniserveApp {
     pub language_select: Entity<SelectState<SearchableVec<SelectOption>>>,
 
     save_debounce_gen: u64,
+    config_dirty: bool,
     _subscriptions: Vec<Subscription>,
 }
 
-fn interface_options(locale: Locale) -> Vec<SelectOption> {
-    vec![
+fn interface_options(locale: Locale, current_interface: &str) -> Vec<SelectOption> {
+    let mut items = vec![
         SelectOption::new(text(locale, "config.interfaceAll"), "::"),
         SelectOption::new(text(locale, "config.interfaceLocal"), "127.0.0.1"),
-    ]
+    ];
+    if !current_interface.is_empty()
+        && current_interface != "::"
+        && current_interface != "127.0.0.1"
+    {
+        items.push(SelectOption::new(
+            current_interface.to_string(),
+            current_interface.to_string(),
+        ));
+    }
+    items
 }
 
 fn color_scheme_options(locale: Locale) -> Vec<SelectOption> {
@@ -581,6 +629,7 @@ impl MiniserveApp {
             update_downloading,
             update_progress,
             save_debounce_gen,
+            config_dirty,
         ) = {
             let snap = shared.lock().expect("shared snapshot mutex poisoned");
             (
@@ -604,6 +653,7 @@ impl MiniserveApp {
                 snap.update_downloading,
                 snap.update_progress,
                 snap.save_debounce_gen,
+                snap.config_dirty,
             )
         };
 
@@ -681,7 +731,7 @@ impl MiniserveApp {
                 .default_value(config.proxy.clone())
         });
 
-        let iface_items = interface_options(locale);
+        let iface_items = interface_options(locale, &config.interfaces);
         let iface_idx = index_of_option(&iface_items, &config.interfaces);
         let interface_select =
             cx.new(|cx| SelectState::new(SearchableVec::new(iface_items), iface_idx, window, cx));
@@ -823,6 +873,7 @@ impl MiniserveApp {
             qr_images,
             qr_request_id,
             hovered_url_idx: None,
+            url_scroll_handle: ScrollHandle::new(),
             copy_success: HashSet::new(),
             copy_timers: std::collections::HashMap::new(),
             logs,
@@ -848,6 +899,7 @@ impl MiniserveApp {
             color_scheme_select,
             language_select,
             save_debounce_gen,
+            config_dirty,
             _subscriptions: subs,
         }
     }
@@ -875,6 +927,7 @@ impl MiniserveApp {
             snap.update_downloading = self.update_downloading;
             snap.update_progress = self.update_progress;
             snap.save_debounce_gen = self.save_debounce_gen;
+            snap.config_dirty = self.config_dirty;
         }
     }
 
@@ -896,6 +949,7 @@ impl MiniserveApp {
                 show_window(self.window_hwnd, window);
             }
             UiMsg::QuitApp => {
+                self.flush_pending_save();
                 self.is_quitting.store(true, Ordering::SeqCst);
                 self.destroy_tray();
                 let _ = self.core_state.kill_child();
@@ -920,6 +974,29 @@ impl MiniserveApp {
                 }
                 AppEvent::ServerStopped => {
                     cx.notify();
+                }
+                AppEvent::ServerProcessEnded(pid) => {
+                    if self.server_status.running
+                        && self.server_status.pid == Some(pid)
+                        && self.core_state.reap_exited_child(pid)
+                    {
+                        self.server_status = ServerStatus {
+                            running: false,
+                            pid: None,
+                            url: None,
+                            urls: Vec::new(),
+                            port: None,
+                        };
+                        self.server_urls.clear();
+                        self.url_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                        self.qr_images.clear();
+                        self.qr_request_id = self.qr_request_id.wrapping_add(1);
+                        self.hovered_url_idx = None;
+                        let msg = text(self.locale, "messages.serviceExitedUnexpectedly");
+                        self.push_log(msg.to_string());
+                        window.push_notification((NotificationType::Warning, msg), cx);
+                        cx.notify();
+                    }
                 }
                 AppEvent::ServerLogBatch(batch) => {
                     self.push_logs(batch);
@@ -986,6 +1063,8 @@ impl MiniserveApp {
                         };
                         self.server_status = status;
                         self.server_urls = urls.clone();
+                        self.hovered_url_idx = None;
+                        self.url_scroll_handle.set_offset(point(px(0.0), px(0.0)));
                         if add_path_history(&mut self.config, &path) {
                             self.save_config_now();
                         }
@@ -1033,6 +1112,7 @@ impl MiniserveApp {
                             port: None,
                         };
                         self.server_urls.clear();
+                        self.url_scroll_handle.set_offset(point(px(0.0), px(0.0)));
                         self.qr_images.clear();
                         self.qr_request_id = self.qr_request_id.wrapping_add(1);
                         self.hovered_url_idx = None;
@@ -1113,6 +1193,7 @@ impl MiniserveApp {
                 self.update_downloading = false;
                 match result {
                     Ok(InstallOutcome::ExitImmediately) => {
+                        self.flush_pending_save();
                         self.update_progress = 100.0;
                         self.push_log(text(self.locale, "update.downloadFinished").to_string());
                         self.is_quitting.store(true, Ordering::SeqCst);
@@ -1121,6 +1202,7 @@ impl MiniserveApp {
                         std::process::exit(0);
                     }
                     Ok(InstallOutcome::RestartRequired) => {
+                        self.flush_pending_save();
                         self.update_progress = 100.0;
                         window.push_notification(
                             (
@@ -1214,7 +1296,28 @@ impl MiniserveApp {
         cx.notify();
     }
 
+    pub fn copy_logs(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.logs.is_empty() {
+            return;
+        }
+        let content = self
+            .logs
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        cx.write_to_clipboard(ClipboardItem::new_string(content));
+        window.push_notification(
+            (
+                NotificationType::Success,
+                text(self.locale, "messages.logsCopied"),
+            ),
+            cx,
+        );
+    }
+
     pub fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        self.config_dirty = true;
         self.save_debounce_gen = self.save_debounce_gen.wrapping_add(1);
         let gen = self.save_debounce_gen;
         let tx = self.tx.clone();
@@ -1226,9 +1329,16 @@ impl MiniserveApp {
     }
 
     pub fn save_config_now(&mut self) {
+        self.config_dirty = false;
         self.save_debounce_gen = self.save_debounce_gen.wrapping_add(1);
         if let Err(e) = save_config(&self.config) {
             log::error!("保存配置失败: {e}");
+        }
+    }
+
+    pub fn flush_pending_save(&mut self) {
+        if self.config_dirty {
+            self.save_config_now();
         }
     }
 
@@ -1238,6 +1348,27 @@ impl MiniserveApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 启动前同步端口输入框未失焦的编辑内容
+        let raw_port = self.port_input.read(cx).value();
+        match raw_port.trim().parse::<u16>().ok().filter(|&p| p >= 1) {
+            Some(port) => {
+                if self.config.port != port {
+                    self.config.port = port;
+                    self.save_config_now();
+                }
+                let canonical = port.to_string();
+                if raw_port.as_ref() != canonical {
+                    self.port_input
+                        .update(cx, |s, cx| s.set_value(canonical, window, cx));
+                }
+            }
+            None => {
+                let fallback = self.config.port.to_string();
+                self.port_input
+                    .update(cx, |s, cx| s.set_value(fallback, window, cx));
+            }
+        }
+
         if self.config.path.is_empty() {
             if !silent {
                 window.push_notification(
@@ -1388,7 +1519,7 @@ impl MiniserveApp {
         });
 
         // 同步下拉选项文案
-        let iface_items = interface_options(self.locale);
+        let iface_items = interface_options(self.locale, &self.config.interfaces);
         let iface_idx = index_of_option(&iface_items, &self.config.interfaces);
         self.interface_select.update(cx, |s, cx| {
             s.set_items(SearchableVec::new(iface_items), window, cx);
@@ -1592,5 +1723,199 @@ impl Render for MiniserveApp {
             .when(self.deb_update_prompt_open, |el| {
                 el.child(ui::settings_modal::render_deb_update_modal(self, cx))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    use miniserve_core::config::ServerConfig;
+    use miniserve_core::i18n::{text, Locale};
+    use miniserve_core::state::{AppEvent, AppState, EngineStatus, ServerStatus};
+
+    use super::{handle_headless_msg, interface_options, SharedAppSnapshot, SharedTray, UiMsg};
+
+    fn test_runtime() -> Arc<tokio::runtime::Runtime> {
+        Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn test_interface_options_preserves_custom_ip() {
+        let defaults = interface_options(Locale::En, "::");
+        assert_eq!(defaults.len(), 2);
+
+        let custom = interface_options(Locale::En, "192.168.1.10");
+        assert_eq!(custom.len(), 3);
+        assert_eq!(custom[2].value.as_ref(), "192.168.1.10");
+    }
+
+    #[test]
+    fn test_headless_engine_checked_updates_snapshot() {
+        let shared = Arc::new(Mutex::new(SharedAppSnapshot::new(
+            ServerConfig::default(),
+            Locale::En,
+            false,
+            false,
+        )));
+        let core_state = Arc::new(AppState::default());
+        let runtime = test_runtime();
+        let (tx, _rx) = async_channel::unbounded();
+        let tray: SharedTray = Rc::new(RefCell::new(None));
+
+        let status = EngineStatus {
+            exists: true,
+            version: Some("miniserve 0.30.0".into()),
+            path: "/usr/bin/miniserve".into(),
+        };
+        handle_headless_msg(
+            UiMsg::EngineChecked(Ok(status)),
+            &shared,
+            &core_state,
+            &runtime,
+            &tx,
+            &tray,
+        );
+
+        let snap = shared.lock().unwrap();
+        assert!(snap.engine_status.exists);
+        assert_eq!(
+            snap.engine_status.version.as_deref(),
+            Some("miniserve 0.30.0")
+        );
+    }
+
+    #[test]
+    fn test_headless_server_process_ended_ignores_mismatched_pid() {
+        let shared = Arc::new(Mutex::new(SharedAppSnapshot::new(
+            ServerConfig::default(),
+            Locale::En,
+            false,
+            false,
+        )));
+        {
+            let mut snap = shared.lock().unwrap();
+            snap.server_status = ServerStatus {
+                running: true,
+                pid: Some(42),
+                url: Some("http://127.0.0.1:8080".into()),
+                urls: vec!["http://127.0.0.1:8080".into()],
+                port: Some(8080),
+            };
+            snap.server_urls = vec!["http://127.0.0.1:8080".into()];
+        }
+        let core_state = Arc::new(AppState::default());
+        let runtime = test_runtime();
+        let (tx, _rx) = async_channel::unbounded();
+        let tray: SharedTray = Rc::new(RefCell::new(None));
+
+        handle_headless_msg(
+            UiMsg::CoreEvent(AppEvent::ServerProcessEnded(99)),
+            &shared,
+            &core_state,
+            &runtime,
+            &tx,
+            &tray,
+        );
+
+        let snap = shared.lock().unwrap();
+        assert!(snap.server_status.running);
+        assert_eq!(snap.server_urls.len(), 1);
+    }
+
+    #[test]
+    fn test_headless_server_process_ended_clears_exited_child() {
+        let shared = Arc::new(Mutex::new(SharedAppSnapshot::new(
+            ServerConfig::default(),
+            Locale::En,
+            false,
+            false,
+        )));
+        let core_state = Arc::new(AppState::default());
+
+        #[cfg(windows)]
+        let mut cmd = std::process::Command::new("cmd");
+        #[cfg(windows)]
+        cmd.args(["/C", "exit", "0"]);
+        #[cfg(not(windows))]
+        let mut cmd = std::process::Command::new("sh");
+        #[cfg(not(windows))]
+        cmd.args(["-c", "exit 0"]);
+
+        let mut child = cmd.spawn().expect("spawn short-lived process");
+        let pid = child.id();
+        let _ = child.wait();
+        *core_state.child.lock().unwrap() = Some(child);
+        *core_state.server_url.lock().unwrap() = Some("http://127.0.0.1:8080".into());
+
+        {
+            let mut snap = shared.lock().unwrap();
+            snap.server_status = ServerStatus {
+                running: true,
+                pid: Some(pid),
+                url: Some("http://127.0.0.1:8080".into()),
+                urls: vec!["http://127.0.0.1:8080".into()],
+                port: Some(8080),
+            };
+            snap.server_urls = vec!["http://127.0.0.1:8080".into()];
+        }
+
+        let runtime = test_runtime();
+        let (tx, _rx) = async_channel::unbounded();
+        let tray: SharedTray = Rc::new(RefCell::new(None));
+
+        handle_headless_msg(
+            UiMsg::CoreEvent(AppEvent::ServerProcessEnded(pid)),
+            &shared,
+            &core_state,
+            &runtime,
+            &tx,
+            &tray,
+        );
+
+        let snap = shared.lock().unwrap();
+        assert!(!snap.server_status.running);
+        assert!(snap.server_urls.is_empty());
+        assert!(snap
+            .logs
+            .iter()
+            .any(|l| l.text == text(Locale::En, "messages.serviceExitedUnexpectedly")));
+    }
+
+    #[test]
+    fn test_headless_debounced_save_respects_generation() {
+        let shared = Arc::new(Mutex::new(SharedAppSnapshot::new(
+            ServerConfig::default(),
+            Locale::En,
+            false,
+            false,
+        )));
+        {
+            let mut snap = shared.lock().unwrap();
+            snap.save_debounce_gen = 5;
+            snap.config_dirty = true;
+        }
+        let core_state = Arc::new(AppState::default());
+        let runtime = test_runtime();
+        let (tx, _rx) = async_channel::unbounded();
+        let tray: SharedTray = Rc::new(RefCell::new(None));
+
+        // 过期代际不会清除 dirty 标志
+        handle_headless_msg(
+            UiMsg::DebouncedSave(4),
+            &shared,
+            &core_state,
+            &runtime,
+            &tx,
+            &tray,
+        );
+        assert!(shared.lock().unwrap().config_dirty);
     }
 }

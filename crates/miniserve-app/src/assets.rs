@@ -10,8 +10,26 @@ pub const APP_ICON_PNG: &[u8] = include_bytes!("../../../packaging/icons/128x128
 icon_assets!(
     ExtraIcons,
     [
-        Play, Pause, Download, RefreshCw, Sun, Moon, Settings, FolderOpen, Copy, Check, X, Globe,
-        Power, Lock, Image, Zap, Cpu, FileText, QrCode,
+        Play,
+        Pause,
+        Download,
+        RefreshCw,
+        Sun,
+        Moon,
+        Settings,
+        FolderOpen,
+        Copy,
+        Check,
+        X,
+        Globe,
+        Power,
+        Lock,
+        Image,
+        Zap,
+        Cpu,
+        FileText,
+        QrCode,
+        ChevronsUpDown,
     ]
 );
 

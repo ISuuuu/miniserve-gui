@@ -130,7 +130,8 @@ The single-file binary is output to `target/release/miniserve-gui(.exe)`.
 
 - Existing `config.json` and downloaded `miniserve` engine binaries are fully compatible and preserved at the same paths.
 - Legacy Tauri releases (Windows NSIS Installer, Windows Portable, Linux AppImage) can update in-place directly to the `gpui-kit` release via the existing updater protocol.
-- **Note**: The 3 preferences previously stored in WebView `localStorage` (**language**, **light/dark theme**, and **silent start**) cannot be read after removing WebView, so they reset to defaults on the first upgrade and are now persisted inside `config.json`.
+- **Note**: The 3 preferences previously stored in WebView `localStorage` (**language**, **light/dark theme**, and **silent start**) cannot be read after removing WebView, so they reset to defaults on the first upgrade and are now persisted inside `config.json`. If you had both **Launch at Login** and **Silent Start** enabled in a legacy version, please re-enable **Silent Start** in Settings after upgrading.
+- **Linux Runtime Note**: Because the new UI uses `gpui-kit` GPU rendering, running the Linux `.AppImage` or `.deb` requires `libvulkan1` (with a working Vulkan driver; VMs without hardware GPUs can install Mesa lavapipe / `mesa-vulkan-drivers`) plus `libxkbcommon-x11-0`, `libxcb1`, `libwayland-client0`, `libfontconfig1`, and `libdbus-1-3`.
 
 ## File Locations
 

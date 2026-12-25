@@ -26,6 +26,7 @@ install -m 0755 "$BINARY_PATH" "${APPDIR}/usr/bin/miniserve-gui"
 install -m 0644 "${SCRIPT_DIR}/miniserve-gui.desktop" "${APPDIR}/miniserve-gui.desktop"
 install -m 0644 "${SCRIPT_DIR}/miniserve-gui.desktop" "${APPDIR}/usr/share/applications/miniserve-gui.desktop"
 install -m 0644 "${ROOT_DIR}/packaging/icons/128x128.png" "${APPDIR}/miniserve-gui.png"
+ln -sf miniserve-gui.png "${APPDIR}/.DirIcon"
 install -m 0644 "${ROOT_DIR}/packaging/icons/128x128.png" "${APPDIR}/usr/share/icons/hicolor/128x128/apps/miniserve-gui.png"
 install -m 0644 "${SCRIPT_DIR}/com.kim.miniserve-gui.metainfo.xml" "${APPDIR}/usr/share/metainfo/com.kim.miniserve-gui.metainfo.xml"
 

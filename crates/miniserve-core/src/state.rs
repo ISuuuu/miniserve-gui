@@ -29,7 +29,6 @@ pub struct ServerStatus {
 pub struct QrImage {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
     pub png_bytes: Vec<u8>,
 }
 
@@ -37,9 +36,14 @@ pub struct QrImage {
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     EngineDownloadProgress(f64),
-    UpdateDownloadProgress { downloaded: u64, total: u64 },
+    UpdateDownloadProgress {
+        downloaded: u64,
+        total: u64,
+    },
     ServerStarted(Vec<String>),
     ServerStopped,
+    /// 子进程已结束（用于感知运行中意外崩溃或被外部终止），携带结束进程的 PID
+    ServerProcessEnded(u32),
     ServerLogBatch(Vec<String>),
 }
 
@@ -98,5 +102,80 @@ impl AppState {
             }
         }
         Ok(())
+    }
+
+    /// 回收已结束的子进程（仅当当前持有子进程的 PID 匹配且确已退出时才清理状态）。
+    pub fn reap_exited_child(&self, expected_pid: u32) -> bool {
+        let reaped = {
+            let Ok(mut child_guard) = self.child.lock() else {
+                return false;
+            };
+            let matches_and_exited = match child_guard.as_mut() {
+                Some(child) if child.id() == expected_pid => !matches!(child.try_wait(), Ok(None)),
+                _ => false,
+            };
+            if matches_and_exited {
+                child_guard.take();
+                true
+            } else {
+                false
+            }
+        };
+
+        if reaped {
+            if let Ok(mut url_guard) = self.server_url.lock() {
+                *url_guard = None;
+            }
+            #[cfg(windows)]
+            {
+                if let Ok(mut job_guard) = self.job_handle.lock() {
+                    if let Some(job) = job_guard.take() {
+                        unsafe {
+                            crate::job_object::close_job(job);
+                        }
+                    }
+                }
+            }
+        }
+        reaped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_reap_exited_child_empty_and_mismatched_pid() {
+        let state = AppState::default();
+        assert!(!state.reap_exited_child(12345));
+
+        #[cfg(windows)]
+        let mut cmd = std::process::Command::new("cmd");
+        #[cfg(windows)]
+        cmd.args(["/C", "exit", "0"]);
+        #[cfg(not(windows))]
+        let mut cmd = std::process::Command::new("sh");
+        #[cfg(not(windows))]
+        cmd.args(["-c", "exit 0"]);
+
+        let mut child = cmd.spawn().expect("spawn short-lived process");
+        let pid = child.id();
+        let _ = child.wait();
+        *state.child.lock().unwrap() = Some(child);
+        *state.server_url.lock().unwrap() = Some("http://127.0.0.1:8080".into());
+
+        // PID 不匹配时不应清理
+        assert!(!state.reap_exited_child(pid.wrapping_add(1)));
+        assert!(state.child.lock().unwrap().is_some());
+        assert!(state.server_url.lock().unwrap().is_some());
+
+        // PID 匹配且进程已退出时应清理并返回 true
+        assert!(state.reap_exited_child(pid));
+        assert!(state.child.lock().unwrap().is_none());
+        assert!(state.server_url.lock().unwrap().is_none());
+
+        // 幂等
+        assert!(!state.reap_exited_child(pid));
     }
 }

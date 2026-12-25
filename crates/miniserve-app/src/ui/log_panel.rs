@@ -1,6 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use miniserve_core::i18n::{text, Locale};
@@ -81,17 +81,38 @@ pub fn render_log_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> i
                         }),
                 )
                 .child(
-                    Button::new("btn-clear-logs")
-                        .ghost()
-                        .xsmall()
-                        .h(px(24.0))
-                        .px(px(8.0))
-                        .rounded(px(6.0))
-                        .text_size(px(12.0))
-                        .label(text(locale, "log.clear"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.clear_logs(cx);
-                        })),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            Button::new("btn-copy-logs")
+                                .ghost()
+                                .xsmall()
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .text_size(px(12.0))
+                                .disabled(log_count == 0)
+                                .icon(Icon::new(IconName::Copy))
+                                .label(text(locale, "log.copy"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.copy_logs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("btn-clear-logs")
+                                .ghost()
+                                .xsmall()
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .text_size(px(12.0))
+                                .label(text(locale, "log.clear"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_logs(cx);
+                                })),
+                        ),
                 ),
         )
         .child(

@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -142,6 +143,9 @@ pub async fn start_server(
     let args_for_log = args.clone();
     let capture_route = config.random_route;
     let target_port = config.port;
+    let registered_pid = Arc::new(AtomicU32::new(0));
+    let registered_pid_for_stdout = registered_pid.clone();
+    let events_for_exit = events.clone();
     thread::spawn(move || {
         if let Some(stdout) = stdout {
             for line in stdout.lines().map_while(Result::ok) {
@@ -161,6 +165,13 @@ pub async fn start_server(
                         }
                     }
                 }
+            }
+        }
+        // stdout EOF 表示子进程已退出或关闭管道；仅在启动完成且已登记 PID 后通知 UI
+        let pid = registered_pid_for_stdout.load(Ordering::SeqCst);
+        if pid != 0 {
+            if let Some(ref tx) = events_for_exit {
+                let _ = tx.send(AppEvent::ServerProcessEnded(pid));
             }
         }
     });
@@ -305,6 +316,7 @@ pub async fn start_server(
         let mut state_child = state.child.lock().map_err(|e| e.to_string())?;
         *state_child = child_guard.child.take();
     }
+    registered_pid.store(pid, Ordering::SeqCst);
     {
         let mut url_guard = state.server_url.lock().map_err(|e| e.to_string())?;
         *url_guard = url.clone();

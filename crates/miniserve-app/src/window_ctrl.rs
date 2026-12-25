@@ -35,7 +35,8 @@ pub fn show_window(hwnd: Option<isize>, window: &mut Window) {
     use std::ffi::c_void;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+        BringWindowToTop, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST,
+        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOW,
     };
 
     if let Some(raw) = hwnd {
@@ -46,6 +47,25 @@ pub fn show_window(hwnd: Option<isize>, window: &mut Window) {
             } else {
                 let _ = ShowWindow(handle, SW_SHOW);
             }
+            // 短暂置顶再取消置顶，绕过 Windows 对非前台进程 SetForegroundWindow 的焦点限制
+            let _ = SetWindowPos(
+                handle,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
+            let _ = SetWindowPos(
+                handle,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
             let _ = BringWindowToTop(handle);
             let _ = SetForegroundWindow(handle);
         }

@@ -257,6 +257,14 @@ pub(crate) fn path_dedup_key(normalized: &str) -> String {
     }
 }
 
+/// 判断两个分享路径在规范化后是否指向同一路径（Windows 下忽略斜杠方向与大小写）。
+pub fn paths_equivalent(a: &str, b: &str) -> bool {
+    match (normalize_share_path(a), normalize_share_path(b)) {
+        (Some(na), Some(nb)) => path_dedup_key(&na) == path_dedup_key(&nb),
+        _ => a == b,
+    }
+}
+
 /// 清洗并去重分享路径历史记录，按原顺序保留最多 `MAX_PATH_HISTORY` 条。
 pub fn sanitize_path_history(history: &[String]) -> Vec<String> {
     let mut result = Vec::new();
@@ -370,6 +378,18 @@ mod tests {
             ..ServerConfig::default()
         };
         assert!(validate_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn test_paths_equivalent() {
+        assert!(paths_equivalent("/var/www/", "/var/www"));
+        assert!(!paths_equivalent("/var/www", "/var/tmp"));
+        assert!(!paths_equivalent("", "/var/www"));
+        #[cfg(windows)]
+        {
+            assert!(paths_equivalent(r"D:\Share\Docs\", "d:/share/docs"));
+            assert!(paths_equivalent(r"C:\", "c:/"));
+        }
     }
 
     #[test]

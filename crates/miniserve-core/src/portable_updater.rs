@@ -321,6 +321,7 @@ pub fn schedule_cleanup_from_environment() {
             let _ = fs::remove_dir_all(path);
         }
         cleanup_stale_work_dirs();
+        crate::updater::cleanup_stale_update_temps();
     });
 }
 
