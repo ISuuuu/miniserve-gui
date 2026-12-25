@@ -25,6 +25,10 @@ fn main() {
 
     #[cfg(debug_assertions)]
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    #[cfg(not(debug_assertions))]
+    if std::env::var_os("RUST_LOG").is_some() {
+        env_logger::Builder::from_env(env_logger::Env::default()).init();
+    }
 
     // 非阻塞清理便携版更新残留的工作目录
     miniserve_core::portable_updater::schedule_cleanup_from_environment();

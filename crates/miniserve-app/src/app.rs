@@ -1153,6 +1153,28 @@ impl Render for MiniserveApp {
             .flex()
             .flex_col()
             .bg(app_bg)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    let mut changed = false;
+                    if this.deb_update_prompt_open {
+                        this.deb_update_prompt_open = false;
+                        changed = true;
+                    } else if this.settings_open {
+                        this.settings_open = false;
+                        changed = true;
+                    } else if this.about_open {
+                        this.about_open = false;
+                        changed = true;
+                    } else if this.menu_open || this.path_history_open {
+                        this.menu_open = false;
+                        this.path_history_open = false;
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }
+            }))
             .when(has_overlay, |el| {
                 el.on_mouse_down(
                     MouseButton::Left,

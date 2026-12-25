@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=miniserve-gui
+Comment=A lightweight cross-platform file sharing GUI for miniserve
+Exec=miniserve-gui
+Icon=miniserve-gui
+Terminal=false
+Categories=Utility;Network;
+StartupNotify=true

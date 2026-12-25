@@ -1,0 +1,19 @@
+[package]
+name = "release-tool"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Pure Rust release signing and version sync tool compatible with Tauri updater format"
+
+[[bin]]
+name = "release-tool"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+minisign = "0.11"
+
+[dev-dependencies]
+miniserve-core = { path = "../miniserve-core" }
+tempfile = "3"

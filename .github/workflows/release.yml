@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version tag (e.g., v0.1.0)"
+        description: "Version tag (e.g., v0.9.0)"
         required: true
-        default: "v0.1.0"
+        default: "v0.9.0"
         type: string
       body:
         description: "Release notes / 更新说明 (留空则自动根据 Commit 生成)"
@@ -17,7 +17,52 @@ on:
         type: string
 
 jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Generate Release Notes and Ensure Release Exists
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.version || github.ref_name }}"
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+          git fetch --tags --quiet
+          PREV_TAG=$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -1 || echo "")
+          if [ -n "$PREV_TAG" ]; then
+            LOGS=$(git log "${PREV_TAG}..HEAD" --oneline --no-merges --pretty=format:"- %s")
+          else
+            LOGS=$(git log -20 --oneline --no-merges --pretty=format:"- %s")
+          fi
+
+          INPUT_BODY="${{ github.event.inputs.body }}"
+          if [ -n "$INPUT_BODY" ]; then
+            FINAL_BODY="$INPUT_BODY"
+          else
+            FINAL_BODY="$LOGS"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "miniserve-gui $TAG" --notes "$FINAL_BODY"
+          else
+            gh release create "$TAG" --title "miniserve-gui $TAG" --notes "$FINAL_BODY"
+          fi
+
   build:
+    needs: prepare-release
     permissions:
       contents: write
     strategy:
@@ -37,84 +82,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Generate Release Notes from Git
-        id: changelog
-        shell: bash
-        run: |
-          TAG="${{ github.event.inputs.version || github.ref_name }}"
-          git fetch --tags --quiet
-          PREV_TAG=$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -1 || echo "")
-
-          if [ -n "$PREV_TAG" ]; then
-            echo "Generating changelog between $PREV_TAG and HEAD"
-            LOGS=$(git log "${PREV_TAG}..HEAD" --oneline --no-merges --pretty=format:"- %s")
-          else
-            echo "No previous tag found, generating recent log"
-            LOGS=$(git log -20 --oneline --no-merges --pretty=format:"- %s")
-          fi
-
-          INPUT_BODY="${{ github.event.inputs.body }}"
-          if [ -n "$INPUT_BODY" ]; then
-            FINAL_BODY="$INPUT_BODY"
-          else
-            FINAL_BODY="$LOGS"
-          fi
-
-          {
-            echo "RELEASE_NOTES<<EOF"
-            echo "$FINAL_BODY"
-            echo "EOF"
-          } >> $GITHUB_ENV
-
-      - name: Sync version to manifests
-        shell: bash
-        run: |
-          # 提取版本号（去掉前面的 v）
-          RAW_V="${{ github.event.inputs.version || github.ref_name }}"
-          V=${RAW_V#v}
-          echo "Syncing version: $V"
-
-          # 1. 更新 package.json (仅匹配第一个 version 字段)
-          if [ -f package.json ]; then
-            sed -i "0,/\"version\": \".*\"/s//\"version\": \"$V\"/" package.json
-          fi
-
-          # 2. 更新 tauri.conf.json
-          if [ -f src-tauri/tauri.conf.json ]; then
-            sed -i "s/\"version\": \".*\"/\"version\": \"$V\"/g" src-tauri/tauri.conf.json
-          fi
-
-          # 3. 更新 Cargo.toml (仅匹配 [package] 下的第一个 version)
-          if [ -f src-tauri/Cargo.toml ]; then
-            sed -i "0,/^version = .*/s//version = \"$V\"/" src-tauri/Cargo.toml
-          fi
-
-          # 4. 更新 AppStream metainfo.xml (如果存在)
-          META_FILE="src-tauri/com.kim.miniserve-gui.metainfo.xml"
-          if [ -f "$META_FILE" ]; then
-            TODAY=$(date +%Y-%m-%d)
-            sed -i "s/<release version=\".*\" date=\".*\"\/>/<release version=\"$V\" date=\"$TODAY\"\/>/" "$META_FILE"
-          fi
-
-      - name: Install dependencies (Linux only)
+      - name: Install Linux dependencies
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config appstream
-
-      - name: Validate AppStream metainfo (Linux only)
-        if: matrix.os == 'ubuntu-22.04'
-        run: |
-          appstreamcli validate --no-net src-tauri/com.kim.miniserve-gui.metainfo.xml
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-          cache: 'pnpm'
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev \
+            libvulkan-dev libfontconfig1-dev libdbus-1-dev pkg-config appstream dpkg \
+            libfuse2 file
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -124,10 +99,19 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: gpui-${{ matrix.target }}
 
-      - name: Install frontend dependencies
-        run: pnpm install
+      - name: Sync version with release-tool
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          cargo run --release -p release-tool -- sync-version "$TAG"
+
+      - name: Validate AppStream metainfo (Linux only)
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          appstreamcli validate --no-net packaging/linux/com.kim.miniserve-gui.metainfo.xml
 
       - name: Check Signing Secret
         shell: bash
@@ -141,81 +125,78 @@ jobs:
             echo "TAURI_SIGNING_PRIVATE_KEY is present (length: ${#SIGN_KEY})."
           fi
 
-      - name: Build Tauri app
-        id: build
-        uses: tauri-apps/tauri-action@v0.5
+      - name: Build miniserve-gui (release)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # 强制云端打包使用极致体积优化覆盖 Cargo.toml 中的默认 release 配置
           CARGO_PROFILE_RELEASE_LTO: "true"
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "z"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+        run: cargo build --release -p miniserve-app
 
-        with:
-          includeUpdaterJson: true
-          updaterJsonPreferNsis: true
-          tagName: ${{ github.event.inputs.version || github.ref_name }}
-          releaseName: "miniserve-gui ${{ github.event.inputs.version || github.ref_name }}"
-          releaseBody: ${{ env.RELEASE_NOTES }}
-          releaseDraft: false
-          prerelease: false
-
-      - name: Pack and Upload Windows Portable
+      - name: Package, Sign and Upload Windows Artifacts
         if: matrix.os == 'windows-latest'
         shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          TAG: ${{ github.event.inputs.version || github.ref_name }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VER: ${{ needs.prepare-release.outputs.version }}
         run: |
-          # 便携版以 zip 分发：内含可执行文件 + portable.flag 标记 + 预留 data 目录
+          $OUT_DIR = Join-Path $env:RUNNER_TEMP "win-release"
+          New-Item -ItemType Directory -Path $OUT_DIR -Force | Out-Null
+
+          $BIN_PATH = (Resolve-Path "target/release/miniserve-gui.exe").Path
+          $SETUP_PATH = Join-Path $OUT_DIR "miniserve-gui_${env:VER}_x64-setup.exe"
+
+          # 1. 构建 NSIS 安装包（对齐旧 Tauri perMachine / /S / /D= / /R）
+          makensis "/DAPP_VERSION=${env:VER}" "/DBINARY_PATH=$BIN_PATH" "/DOUTFILE=$SETUP_PATH" "packaging/windows/nsis/installer.nsi"
+
+          # 2. 构建严格白名单便携版 zip（仅含 miniserve-gui.exe + portable.flag + data/.keep）
           $ROOT_NAME = "miniserve-gui-portable"
-          $PACKAGE_DIR = Join-Path $env:RUNNER_TEMP "portable-package"
-          $PORTABLE_DIR = Join-Path $PACKAGE_DIR $ROOT_NAME
-          $ZIP_PATH = Join-Path $PACKAGE_DIR "miniserve-gui_${env:TAG}_portable_x64.zip"
+          $PORTABLE_DIR = Join-Path $OUT_DIR $ROOT_NAME
+          $ZIP_PATH = Join-Path $OUT_DIR "miniserve-gui_${env:TAG}_portable_x64.zip"
 
           New-Item -ItemType Directory -Path (Join-Path $PORTABLE_DIR "data") -Force | Out-Null
-          Copy-Item "src-tauri/target/release/miniserve-gui.exe" $PORTABLE_DIR
+          Copy-Item $BIN_PATH $PORTABLE_DIR
           New-Item -ItemType File -Path (Join-Path $PORTABLE_DIR "portable.flag") -Force | Out-Null
           New-Item -ItemType File -Path (Join-Path $PORTABLE_DIR "data/.keep") -Force | Out-Null
 
-          # 在包目录内打包，保留顶层目录，解压后直接得到 miniserve-gui-portable/
-          Push-Location $PACKAGE_DIR
+          Push-Location $OUT_DIR
           7z a -tzip -mx=7 $ZIP_PATH $ROOT_NAME
           Pop-Location
 
-          pnpm tauri signer sign $ZIP_PATH --private-key $env:TAURI_SIGNING_PRIVATE_KEY --password $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          # 3. 使用纯 Rust release-tool 签名（输出与旧 Tauri updater 一致的 Base64 minisign 签名）
+          cargo run --release -p release-tool -- sign $SETUP_PATH
+          cargo run --release -p release-tool -- sign $ZIP_PATH
 
-          gh release upload "$env:TAG" $ZIP_PATH "$ZIP_PATH.sig" --clobber
+          # 4. 上传产物与签名
+          gh release upload "$env:TAG" $SETUP_PATH "$SETUP_PATH.sig" $ZIP_PATH "$ZIP_PATH.sig" --clobber
 
-      - name: Upload Signatures Manually (Fallback)
+      - name: Package, Sign and Upload Linux Artifacts
+        if: matrix.os == 'ubuntu-22.04'
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.version || github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VER: ${{ needs.prepare-release.outputs.version }}
         run: |
-          echo "Uploading signature files..."
-          for sig in src-tauri/target/release/bundle/*/*.sig; do
-            [ -e "$sig" ] || continue
-            gh release upload "$TAG" "$sig" --clobber
-          done
+          OUT_DIR="${RUNNER_TEMP}/linux-release"
+          mkdir -p "$OUT_DIR"
 
-      - name: Debug - Check build artifacts
-        if: always()
-        shell: bash
-        run: |
-          echo "=== tauri.conf.json pubkey ==="
-          grep pubkey src-tauri/tauri.conf.json || echo "No pubkey"
-          echo ""
-          echo "=== Build artifacts ==="
-          ls -la src-tauri/target/release/bundle/nsis/ 2>/dev/null || echo "No nsis dir"
-          ls -la src-tauri/target/release/bundle/wix/ 2>/dev/null || echo "No wix dir"
+          bash packaging/linux/build-deb.sh "$VER" target/release/miniserve-gui "$OUT_DIR"
+          bash packaging/linux/build-appimage.sh "$VER" target/release/miniserve-gui "$OUT_DIR"
+
+          DEB_PATH="${OUT_DIR}/miniserve-gui_${VER}_amd64.deb"
+          APPIMAGE_PATH="${OUT_DIR}/miniserve-gui_${VER}_amd64.AppImage"
+
+          cargo run --release -p release-tool -- sign "$APPIMAGE_PATH"
+
+          gh release upload "$TAG" "$DEB_PATH" "$APPIMAGE_PATH" "${APPIMAGE_PATH}.sig" --clobber
 
   publish-updater:
-    needs: build
+    needs: [prepare-release, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -227,13 +208,11 @@ jobs:
 
       - name: Generate and upload latest.json
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.version || github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
-          # 提取 commit 日志作为 updater notes
           git fetch --tags --quiet
           PREV_TAG=$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -1 || echo "")
-
           if [ -n "$PREV_TAG" ]; then
             NOTES=$(git log "${PREV_TAG}..HEAD" --oneline --no-merges --pretty=format:"- %s")
           else
@@ -245,13 +224,10 @@ jobs:
             NOTES="$INPUT_BODY"
           fi
 
-          # JSON 安全转义（换行转为 \n，双引号转义）
           ESCAPED_NOTES=$(echo "$NOTES" | jq -sR .)
 
-          # 下载所有 build 阶段已上传的 .sig 签名文件
           gh release download "$TAG" -p "*.sig" -R "${{ github.repository }}" || true
 
-          # 初始化 latest.json
           echo "{" > latest.json
           echo "  \"version\": \"$TAG\"," >> latest.json
           echo "  \"notes\": $ESCAPED_NOTES," >> latest.json
@@ -273,7 +249,7 @@ jobs:
             elif [[ "$file_name" == *".AppImage" ]]; then
               platform="linux-x86_64"
             else
-               continue
+              continue
             fi
 
             url="https://github.com/${{ github.repository }}/releases/download/$TAG/$file_name"
@@ -296,8 +272,5 @@ jobs:
           echo "Generated latest.json:"
           cat latest.json
 
-          # 统一覆盖上传最终版 latest.json
           gh release upload "$TAG" latest.json --clobber -R "${{ github.repository }}"
-
-          # 确保 Release 页面的说明也更新为完整的日志（防止 tauri-action 重用已有 Release 时不更新正文）
           gh release edit "$TAG" --notes "$NOTES" -R "${{ github.repository }}" || true
