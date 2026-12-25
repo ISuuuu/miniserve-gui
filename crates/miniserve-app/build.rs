@@ -6,10 +6,7 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../packaging/icons/icon.ico");
         res.set("ProductName", "miniserve-gui");
-        res.set(
-            "FileDescription",
-            "A lightweight cross-platform file sharing GUI for miniserve",
-        );
+        res.set("FileDescription", "miniserve-gui");
         res.compile().expect("failed to embed Windows resources");
     }
 }
