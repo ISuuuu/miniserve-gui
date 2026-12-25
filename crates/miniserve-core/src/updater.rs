@@ -83,7 +83,7 @@ pub fn get_package_type() -> PackageType {
         if std::env::var("APPIMAGE").is_ok() {
             return PackageType::AppImage;
         }
-        return PackageType::Deb;
+        PackageType::Deb
     }
 
     #[cfg(target_os = "windows")]
