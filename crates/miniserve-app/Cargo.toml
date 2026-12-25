@@ -13,7 +13,10 @@ path = "src/main.rs"
 [dependencies]
 miniserve-core = { path = "../miniserve-core" }
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+async-channel = "2"
+image = "0.25"
 open = "5"
+raw-window-handle = "0.6"
 rfd = "0.18"
 single-instance = "0.3"
 log = "0.4"
@@ -25,3 +28,11 @@ tray-icon = "0.29"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_UI_WindowsAndMessaging",
+] }

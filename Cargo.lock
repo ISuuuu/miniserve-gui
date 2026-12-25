@@ -4561,15 +4561,19 @@ dependencies = [
 name = "miniserve-app"
 version = "0.8.2"
 dependencies = [
+ "async-channel",
  "env_logger",
  "gpui-kit",
+ "image",
  "log 0.4.35",
  "miniserve-core",
  "open",
+ "raw-window-handle",
  "rfd",
  "single-instance",
  "tokio",
  "tray-icon",
+ "windows 0.62.2",
 ]
 
 [[package]]
