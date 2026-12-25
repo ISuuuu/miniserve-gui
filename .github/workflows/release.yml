@@ -107,6 +107,23 @@ jobs:
             libvulkan-dev libfontconfig1-dev libdbus-1-dev pkg-config appstream dpkg \
             libfuse2 file
 
+      - name: Install Windows dependencies (NSIS)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($dir in @("C:\Program Files (x86)\NSIS", "C:\Program Files\NSIS")) {
+            if (Test-Path (Join-Path $dir "makensis.exe")) {
+              Add-Content -Path $env:GITHUB_PATH -Value $dir
+              $env:Path = "$dir;$env:Path"
+              break
+            }
+          }
+          makensis /VERSION
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
