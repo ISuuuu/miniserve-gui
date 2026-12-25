@@ -329,13 +329,6 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
     }
 }
 
-pub fn format_url_scroll_hint(locale: Locale, count: usize) -> String {
-    match locale {
-        Locale::ZhCn => format!("共 {count} 个地址，可上下滚动查看更多"),
-        Locale::En => format!("{count} addresses — scroll to view more"),
-    }
-}
-
 /// 将 `updater.rs` 返回的错误码转换为面向用户的本地化文案。
 pub fn translate_update_error(locale: Locale, raw: &str) -> String {
     let (code, detail) = match raw.split_once(':') {
@@ -452,17 +445,5 @@ mod tests {
             assert!(!text(Locale::ZhCn, key).is_empty(), "missing zh-CN: {key}");
             assert!(!text(Locale::En, key).is_empty(), "missing en: {key}");
         }
-    }
-
-    #[test]
-    fn test_format_url_scroll_hint() {
-        assert_eq!(
-            format_url_scroll_hint(Locale::ZhCn, 5),
-            "共 5 个地址，可上下滚动查看更多"
-        );
-        assert_eq!(
-            format_url_scroll_hint(Locale::En, 5),
-            "5 addresses — scroll to view more"
-        );
     }
 }

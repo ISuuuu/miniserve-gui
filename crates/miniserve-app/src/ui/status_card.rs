@@ -4,7 +4,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use miniserve_core::i18n::{format_url_scroll_hint, text, Locale};
+use miniserve_core::i18n::{text, Locale};
 
 use crate::app::MiniserveApp;
 use crate::ui::theme::{pill_badge, Palette};
@@ -12,7 +12,7 @@ use crate::ui::theme::{pill_badge, Palette};
 const URL_LIST_MAX_HEIGHT: f32 = 158.0;
 const URL_VISIBLE_COUNT: usize = 3;
 
-fn should_show_url_scroll_hint(url_count: usize, max_scroll_offset_y: Pixels) -> bool {
+fn has_url_list_overflow(url_count: usize, max_scroll_offset_y: Pixels) -> bool {
     url_count > URL_VISIBLE_COUNT || max_scroll_offset_y > px(1.0)
 }
 
@@ -24,8 +24,7 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
     let pid = app.server_status.pid;
     let urls = app.server_urls.clone();
     let url_count = urls.len();
-    let has_url_overflow =
-        should_show_url_scroll_hint(url_count, app.url_scroll_handle.max_offset().y);
+    let has_url_overflow = has_url_list_overflow(url_count, app.url_scroll_handle.max_offset().y);
     let hovered_idx = app.hovered_url_idx;
     let qr_to_show = hovered_idx
         .and_then(|i| app.qr_images.get(i))
@@ -264,26 +263,7 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
                                                 }),
                                         ),
                                     ),
-                            )
-                            .when(has_url_overflow, |el| {
-                                el.child(
-                                    div()
-                                        .w_full()
-                                        .max_w(px(480.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(px(4.0))
-                                        .text_size(px(11.5))
-                                        .text_color(p.text_muted)
-                                        .child(
-                                            Icon::new(IconName::ChevronsUpDown)
-                                                .size(px(12.0))
-                                                .text_color(p.text_muted),
-                                        )
-                                        .child(format_url_scroll_hint(locale, url_count)),
-                                )
-                            }),
+                            ),
                     )
                     .child(
                         div()
@@ -371,15 +351,15 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
 
 #[cfg(test)]
 mod tests {
-    use super::should_show_url_scroll_hint;
+    use super::has_url_list_overflow;
     use gpui_kit::px;
 
     #[test]
-    fn test_should_show_url_scroll_hint() {
-        assert!(!should_show_url_scroll_hint(0, px(0.0)));
-        assert!(!should_show_url_scroll_hint(3, px(0.0)));
-        assert!(!should_show_url_scroll_hint(3, px(1.0)));
-        assert!(should_show_url_scroll_hint(4, px(0.0)));
-        assert!(should_show_url_scroll_hint(2, px(12.0)));
+    fn test_has_url_list_overflow() {
+        assert!(!has_url_list_overflow(0, px(0.0)));
+        assert!(!has_url_list_overflow(3, px(0.0)));
+        assert!(!has_url_list_overflow(3, px(1.0)));
+        assert!(has_url_list_overflow(4, px(0.0)));
+        assert!(has_url_list_overflow(2, px(12.0)));
     }
 }

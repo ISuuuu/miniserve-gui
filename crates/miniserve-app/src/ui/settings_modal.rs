@@ -407,13 +407,6 @@ fn render_settings_preferences(
                                         .h(px(28.0))
                                         .text_size(px(13.0))
                                         .cleanable(true),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .line_height(px(17.0))
-                                        .text_color(p.text_muted)
-                                        .child(text(locale, "config.proxyTooltip")),
                                 ),
                         ),
                 ),
@@ -570,22 +563,10 @@ fn render_settings_header(
                 )
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .child(
-                            div()
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text_main)
-                                .child(text(locale, "settings.modalTitle")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(p.text_muted)
-                                .child(text(locale, "settings.modalSubtitle")),
-                        ),
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_main)
+                        .child(text(locale, "settings.modalTitle")),
                 ),
         )
         .child(
