@@ -26,6 +26,23 @@ use crate::app::{
 use crate::tray::TrayController;
 use crate::window_ctrl::{extract_hwnd, show_window};
 
+const BASE_WINDOW_WIDTH: f32 = 1100.0;
+const BASE_WINDOW_HEIGHT: f32 = 700.0;
+const MIN_WINDOW_WIDTH: f32 = 820.0;
+const MIN_WINDOW_HEIGHT: f32 = 580.0;
+
+fn initial_window_sizes(is_linux: bool) -> (Size<Pixels>, Size<Pixels>) {
+    let extra_height = if is_linux {
+        gpui_kit::component::TITLE_BAR_HEIGHT
+    } else {
+        px(0.0)
+    };
+    (
+        size(px(BASE_WINDOW_WIDTH), px(BASE_WINDOW_HEIGHT) + extra_height),
+        size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT) + extra_height),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_main_window(
     cx: &mut App,
@@ -39,10 +56,11 @@ fn open_main_window(
     tray: SharedTray,
     active_window: ActiveWindow,
 ) {
-    let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
+    let (initial_size, min_size) = initial_window_sizes(cfg!(target_os = "linux"));
+    let bounds = Bounds::centered(None, initial_size, cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(820.0), px(580.0))),
+        window_min_size: Some(min_size),
         app_id: Some("miniserve-gui".into()),
         titlebar: Some(TitlebarOptions {
             title: Some("miniserve-gui".into()),
@@ -311,4 +329,35 @@ fn main() {
                 spawn_check_update(runtime.clone(), tx.clone(), true);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{px, size};
+
+    use super::{
+        initial_window_sizes, BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+        MIN_WINDOW_WIDTH,
+    };
+
+    #[test]
+    fn test_initial_window_sizes() {
+        let (win_initial, win_min) = initial_window_sizes(false);
+        assert_eq!(
+            win_initial,
+            size(px(BASE_WINDOW_WIDTH), px(BASE_WINDOW_HEIGHT))
+        );
+        assert_eq!(win_min, size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+
+        let (linux_initial, linux_min) = initial_window_sizes(true);
+        let extra = gpui_kit::component::TITLE_BAR_HEIGHT;
+        assert_eq!(
+            linux_initial,
+            size(px(BASE_WINDOW_WIDTH), px(BASE_WINDOW_HEIGHT) + extra)
+        );
+        assert_eq!(
+            linux_min,
+            size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT) + extra)
+        );
+    }
 }
