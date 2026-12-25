@@ -2,10 +2,10 @@
 
 ## 项目概述
 
-Tauri 2 桌面应用，为 [miniserve](https://github.com/svenstaro/miniserve) 提供图形化界面。
-- **前端**: Vue 3 + TypeScript + Naive UI + vue-i18n
-- **后端**: Tauri 2 (Rust，多模块架构)
-- **包管理**: pnpm 9+，Node.js 20+
+纯 Rust + `gpui-kit` 跨平台桌面应用，为 [miniserve](https://github.com/svenstaro/miniserve) 提供图形化界面（无 WebView 与 Node.js 运行时）。
+- **GUI**: `gpui-kit 1.1.0`（GPU 加速渲染，`component` + `assets`）
+- **系统托盘**: `tray-icon 0.29`（Windows 原生 Win32；Linux `ksni` 纯 D-Bus，零 GTK 依赖）
+- **核心架构**: Cargo Workspace（`miniserve-core` + `miniserve-app` + `release-tool`）
 
 ## 编码指导原则 (Coding Guidelines)
 
@@ -25,7 +25,6 @@ Tauri 2 桌面应用，为 [miniserve](https://github.com/svenstaro/miniserve) �
 **用最少的代码解决问题。不做任何投机性的编写。**
 
 - **不要添加超出需求的功能**。
-- **说明**：此处的 success 准则和 surgical changes 等要结合 Naive UI 和 Tauri 2。
 - **不要为单次使用的代码进行抽象**。
 - **不要添加未要求的“灵活性”或“可配置性”**。
 - **不要为不可能发生的情景编写错误处理**。
@@ -40,7 +39,7 @@ Tauri 2 桌面应用，为 [miniserve](https://github.com/svenstaro/miniserve) �
 - **不要重构没有损坏/正常工作的代码**。
 - **匹配现有的代码风格**，即使你有不同的习惯。
 - **对于不相关的死代码，请提及 —— 不要直接删除它**。
-- **清理引入 of 无用代码**：移除因**你的**修改而不再使用的 imports、变量或函数。
+- **清理引入的无用代码**：移除因**你的**修改而不再使用的 imports、变量或函数。
 - **不要移除预先存在的死代码**，除非被明确要求。
 - **检测标准**：修改的每一行都应该能直接追溯到用户的需求。
 
@@ -48,122 +47,95 @@ Tauri 2 桌面应用，为 [miniserve](https://github.com/svenstaro/miniserve) �
 
 **定义 success 准则。循环直到验证通过。**
 
-将任务转化为可验证的目标：
-- “添加校验” → “为无效输入编写测试，然后使其通过”
-- “修复 Bug” → “编写复现该 Bug 的测试，然后使其通过”
-- “重构 X” → “确保重构前后测试均能通过”
 - **多步骤任务需陈述简短计划**：
   ```
   1. [步骤] → 验证: [检查项]
   2. [步骤] → 验证: [检查项]
   3. [步骤] → 验证: [检查项]
   ```
-- **成功标准**：强大的成功标准能让你独立循环。弱标准（“使其工作”）需要不断澄清。
 
-## 核心开发命令
+## 核心开发与门禁命令
 
 ```bash
-pnpm install          # 安装依赖
-pnpm run tauri dev    # 开发模式（前端热重载 + Rust 后端）
-pnpm run tauri build  # 生产构建（含前端类型检查 + Rust 编译）
-pnpm run build        # 仅前端构建（vue-tsc --noEmit && vite build）
+cargo run -p miniserve-app                               # 运行桌面应用（debug）
+cargo build --release -p miniserve-app                   # 生产构建（单文件二进制）
+cargo fmt --all -- --check                               # 格式检查
+cargo clippy --workspace --all-targets -- -D warnings    # 静态检查（零告警）
+cargo test --workspace                                   # 全量单元测试
 ```
-
-**注意**: 没有独立的 lint/test/typecheck 脚本。类型检查集成在 `pnpm run build` 中。
 
 ## 项目结构
 
-```
-├── src/                        # 前端源码
-│   ├── App.vue                # 主组件（编排 composables）
-│   ├── main.ts                # Vue 入口
-│   ├── types.ts               # TypeScript 类型定义
-│   ├── utils/
-│   │   └── discrete.ts        # Naive UI 独立 API 与主题状态管理
-│   ├── composables/
-│   │   ├── useEngine.ts       # 引擎管理（检查/下载）
-│   │   ├── useConfig.ts       # 配置加载/保存/自动保存
-│   │   ├── useServer.ts       # 服务启停/状态管理
-│   │   ├── useLogs.ts         # 批量日志管理
-│   │   ├── useQr.ts           # 二维码生成
-│   │   └── useUpdater.ts      # 自动更新与代理回退
-│   ├── components/
-│   │   ├── ConfigPanel.vue    # 配置面板组件
-│   │   ├── TogglePill.vue     # 通用开关胶囊按钮
-│   │   ├── StatusCard.vue     # 服务状态卡片
-│   │   └── LogPanel.vue       # 运行日志面板
-│   └── i18n/
-│       ├── index.ts           # i18n 配置（自动检测系统语言）
-│       ├── zh-CN.ts           # 中文语言包
-│       └── en.ts              # 英文语言包
-├── src-tauri/                  # Rust 后端
-│   ├── src/
-│   │   ├── lib.rs             # 模块声明、Job Object、托盘、入口
-│   │   ├── main.rs            # 程序入口
-│   │   ├── commands.rs        # Tauri commands（所有前端 API）
-│   │   ├── state.rs           # AppState、类型定义（ServerConfig 等）
-│   │   └── utils.rs           # 辅助函数、参数构建、配置验证
-│   ├── Cargo.toml
-│   ├── tauri.conf.json
-│   └── capabilities/          # Tauri 权限配置
-├── scripts/
-│   └── sync-version.js        # Git tag 同步版本号到配置文件
+```text
+├── Cargo.toml                      # Workspace 根配置
+├── crates/
+│   ├── miniserve-core/             # 纯 Rust 业务核心（严禁引入 GUI 依赖）
+│   │   └── src/
+│   │       ├── lib.rs              # 模块导出与 helper 入口包装
+│   │       ├── config.rs           # ServerConfig（含 language/theme/silent_start）
+│   │       ├── state.rs            # AppState、AppEvent、EngineStatus、ServerStatus
+│   │       ├── engine.rs           # 引擎版本探测缓存与下载
+│   │       ├── server.rs           # 子进程管理、端口探测与 100ms 日志合批
+│   │       ├── http.rs             # 代理规范化/检测/回退直连/流式写入
+│   │       ├── autostart.rs        # Windows HKCU Run / Linux XDG autostart
+│   │       ├── job_object.rs       # Windows Job Object（KILL_ON_JOB_CLOSE）
+│   │       ├── portable_updater.rs # 便携版 zip 校验与 helper 替换协议
+│   │       ├── updater.rs          # 清单拉取、minisign 验签与安装分发
+│   │       ├── qr.rs               # 二维码内存 RGBA/PNG 生成
+│   │       ├── i18n.rs             # 中英文文案与更新错误码翻译
+│   │       └── utils.rs            # 路径解析、校验、IP 枚举、CLI 参数构建
+│   ├── miniserve-app/              # 桌面应用二进制（miniserve-gui）
+│   │   ├── build.rs                # Windows winresource 图标与元信息嵌入
+│   │   └── src/
+│   │       ├── main.rs             # helper 判定、单实例锁、启动 gpui_kit
+│   │       ├── app.rs              # MiniserveApp 主视图、事件消费、防抖保存
+│   │       ├── assets.rs           # 静态内嵌图标资源（保证单文件 exe）
+│   │       ├── single_instance.rs  # 单实例锁 + Named Pipe / Unix Socket 唤醒
+│   │       ├── tray.rs             # tray-icon 托盘与多语言菜单刷新
+│   │       ├── window_ctrl.rs      # Windows HWND 隐藏/恢复/置顶激活
+│   │       └── ui/                 # header/config_panel/status_card/log_panel/modals/toggle_pill
+│   └── release-tool/               # 纯 Rust 签名（Tauri Base64 minisign 格式）与版本同步 CLI
+├── packaging/
+│   ├── icons/                      # 应用图标
+│   ├── windows/nsis/installer.nsi  # NSIS 安装脚本
+│   └── linux/                      # .desktop、metainfo.xml、build-deb.sh、build-appimage.sh
 └── .github/workflows/
-    └── release.yml            # CI/CD 发布流程
+    ├── release.yml                 # Windows + Linux 自动打包签名并发布 latest.json
+    └── build-linux.yml             # 手动触发 Linux 打包验证
 ```
 
 ## 关键架构点
 
-### 前端
-- 组件与 Composables 分离：`ConfigPanel`、`TogglePill`、`StatusCard`、`LogPanel` 独立组件；`useEngine`、`useConfig`、`useServer`、`useLogs`、`useQr`、`useUpdater` 封装核心逻辑
-- `App.vue` 负责业务编排和弹窗交互
-- 使用 Vue 3 Composition API (`<script setup>`) + Naive UI (`src/utils/discrete.ts` 提供全局通知与深浅色主题)
-- 通过 `invoke()` 调用 Rust 后端命令
-- 使用 `listen()` 监听后端事件（下载进度、服务日志）
-- vue-i18n 国际化支持（默认检测系统语言，非中文环境回退英文，支持手动切换并同步系统托盘菜单）
-
-### 后端
-- `commands.rs` - 所有 Tauri commands（前端 API）
-- `state.rs` - `AppState`、`ServerConfig`、`ServerStatus` 等类型定义
-- `utils.rs` - 路径获取、IP 获取、miniserve 参数构建、配置验证
-- `lib.rs` - Windows Job Object、系统托盘、应用入口
-
-### Windows 特殊处理
-- 使用 Windows Job Object (`job_object` 模块) 确保子进程随父进程退出
-- `CREATE_NO_WINDOW` 全局常量避免弹出控制台窗口
-- 需要 `unsafe impl Send/Sync` for `AppState`（因为 Job Object 句柄）
+- **线程与事件桥接**: `miniserve-core` 在 Tokio / 独立线程执行 IO 与子进程管理，通过 `AppEvent` channel 经 `async_channel` 推送到 `MiniserveApp` 前台消费，零轮询。
+- **Windows 特殊处理**:
+  - 使用 Job Object 确保 `miniserve.exe` 随父进程退出。
+  - 所有子进程调用设置 `CREATE_NO_WINDOW`。
+  - `build.rs` 通过 `winresource` 嵌入 `packaging/icons/icon.ico`。
+- **单文件便携版**: 所有图标/SVG 均在编译期静态内嵌，禁止引入散落资源文件或外置 DLL。
+- **配置统一**: 原前端 `localStorage` 的 `language`、`theme`、`silent_start` 已并入 `config.json`（均带 `#[serde(default)]`）。
 
 ## 配置文件位置
 
-- **引擎二进制**: `%LOCALAPPDATA%/miniserve-gui/bin/miniserve.exe` (Windows)
-- **配置 JSON**: `%APPDATA%/miniserve-gui/config.json` (Windows)
-- Linux/macOS: `~/.local/share/miniserve-gui/bin/` 和 `~/.config/miniserve-gui/`
+- **引擎二进制**: `%LOCALAPPDATA%/miniserve-gui/bin/miniserve.exe`（便携版：`<exe_dir>/data/bin/miniserve.exe`）
+- **配置 JSON**: `%APPDATA%/miniserve-gui/config.json`（便携版：`<exe_dir>/data/config.json`）
+- **Linux/macOS**: `~/.local/share/miniserve-gui/bin/` 和 `~/.config/miniserve-gui/`
 
-## 构建和发布
+## 发布与旧版自动更新兼容红线
 
-### 版本同步
-版本号需同时更新三处：
-1. `package.json` - `version` 字段
-2. `src-tauri/tauri.conf.json` - `version` 字段
-3. `src-tauri/Cargo.toml` - `version` 字段
-
-CI 会自动通过 `sed` 命令同步，本地可运行 `node scripts/sync-version.js`。
-
-### Release 流程
-- 推送 `v*` tag 触发 GitHub Actions
-- 构建 Windows (NSIS) 和 Linux (deb/AppImage) 安装包
-- 自动生成 `latest.json` 用于 Tauri updater
-- 代理配置：`tauri.conf.json` 中 `plugins.updater.proxy`
-
-## 常见陷阱
-
-1. **Rust 编译慢**: 首次构建需下载依赖，后续增量编译较快
-2. **前端端口固定**: Vite 开发服务器固定使用 `1420` 端口
-3. **子进程管理**: 修改 `start_server`/`stop_server` 时注意 Windows Job Object 的清理
-4. **配置兼容性**: 前端 `loadConfig()` 会自动升级旧配置（如 `0.0.0.0` → `::`）
+1. **版本同步与签名**:
+   ```bash
+   cargo run --release -p release-tool -- sync-version vX.Y.Z
+   cargo run --release -p release-tool -- sign <artifact_path>
+   ```
+   - 签名输出必须保持“明文 minisign Ed25519 签名 → 单行标准 Base64 编码”格式，沿用 `TAURI_SIGNING_PRIVATE_KEY`（对应公钥 Key ID `83B99EDB1151390B`）。
+2. **`latest.json` 固定契约**: 平台键名必须保持 `windows-x86_64`、`windows-x86_64-portable`、`linux-x86_64`。
+3. **Windows 便携版红线**:
+   - zip 顶层目录固定 `miniserve-gui-portable/`，除 `data/` 外**仅允许** `miniserve-gui.exe` 与 `portable.flag`。
+   - `main.rs` 第一行必须保留 `miniserve_core::run_portable_update_helper_if_requested()`。
+4. **Windows NSIS 红线**: 保持 `perMachine`、卸载注册表键 `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\miniserve-gui`，兼容 `/S`、`/D=<dir>`、`/R`。
+5. **Linux AppImage 红线**: URL 必须以 `.AppImage` 结尾，继续支持 `--autostart`。
 
 ## 代码风格
 
-- **TypeScript**: strict mode, noUnusedLocals, noUnusedParameters
-- **Rust**: 标准 rustfmt 风格，使用 `log` crate 记录日志
-- **UI**: Naive UI 组件库，中文界面
+- **Rust**: 标准 rustfmt 风格，零 `clippy -D warnings` 告警，使用 `log` crate 记录日志；新增逻辑必须补充对应单元测试。
+- **中文约定**: 注释、提交信息与用户可见文案统一保持现有风格（界面支持 `zh-CN` / `en`）。

@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/miniserve-core", "crates/miniserve-app", "crates/release-tool"]
-exclude = ["src-tauri"]
 
 [workspace.package]
 version = "0.8.2"
