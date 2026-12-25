@@ -25,6 +25,7 @@ use miniserve_core::updater::{
 };
 
 use crate::assets::APP_ICON_PNG;
+use crate::single_instance::InstanceGuard;
 use crate::tray::TrayController;
 use crate::ui;
 #[cfg(windows)]
@@ -260,6 +261,7 @@ fn spawn_start_server_bg(
 
 pub type ActiveWindow = Arc<Mutex<Option<(AnyWindowHandle, Entity<MiniserveApp>)>>>;
 pub type SharedTray = Rc<RefCell<Option<TrayController>>>;
+pub type SharedInstanceGuard = Rc<RefCell<Option<InstanceGuard>>>;
 
 /// 在无窗口驻留托盘状态（Linux 静默启动或关闭主窗口后）处理后台消息。
 pub fn handle_headless_msg(
@@ -269,6 +271,7 @@ pub fn handle_headless_msg(
     runtime: &Arc<tokio::runtime::Runtime>,
     tx: &Sender<UiMsg>,
     tray: &SharedTray,
+    instance_guard: &SharedInstanceGuard,
 ) {
     let Ok(mut snap) = shared.lock() else {
         return;
@@ -432,20 +435,22 @@ pub fn handle_headless_msg(
                     }
                     tray.borrow_mut().take();
                     let _ = core_state.kill_child();
+                    instance_guard.borrow_mut().take();
                     std::process::exit(0);
                 }
-                Ok(InstallOutcome::RestartRequired) => {
+                Ok(InstallOutcome::RelaunchPath(path)) => {
                     if snap.config_dirty {
                         snap.config_dirty = false;
                         if let Err(e) = save_config(&snap.config) {
                             log::error!("保存配置失败: {e}");
                         }
                     }
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe).spawn();
-                    }
                     tray.borrow_mut().take();
                     let _ = core_state.kill_child();
+                    instance_guard.borrow_mut().take();
+                    if let Err(e) = std::process::Command::new(&path).spawn() {
+                        log::error!("启动新版应用失败: {e}");
+                    }
                     std::process::exit(0);
                 }
                 Err(e) => {
@@ -488,6 +493,7 @@ pub struct MiniserveApp {
     pub is_quitting: Arc<AtomicBool>,
     pub window_hwnd: Option<isize>,
     pub tray: SharedTray,
+    pub instance_guard: SharedInstanceGuard,
     pub active_window: ActiveWindow,
     pub app_icon: Option<Arc<Image>>,
     focus_handle: FocusHandle,
@@ -628,6 +634,7 @@ impl MiniserveApp {
         tx: Sender<UiMsg>,
         is_quitting: Arc<AtomicBool>,
         tray: SharedTray,
+        instance_guard: SharedInstanceGuard,
         active_window: ActiveWindow,
     ) -> Self {
         let (
@@ -885,6 +892,7 @@ impl MiniserveApp {
             is_quitting,
             window_hwnd,
             tray,
+            instance_guard,
             active_window,
             app_icon,
             focus_handle,
@@ -963,6 +971,10 @@ impl MiniserveApp {
         self.tray.borrow_mut().take();
     }
 
+    fn release_instance_guard(&self) {
+        self.instance_guard.borrow_mut().take();
+    }
+
     fn spawn_check_engine(&self) {
         spawn_check_engine(
             self.core_state.clone(),
@@ -981,6 +993,7 @@ impl MiniserveApp {
                 self.is_quitting.store(true, Ordering::SeqCst);
                 self.destroy_tray();
                 let _ = self.core_state.kill_child();
+                self.release_instance_guard();
                 cx.quit();
                 return true;
             }
@@ -1227,9 +1240,10 @@ impl MiniserveApp {
                         self.is_quitting.store(true, Ordering::SeqCst);
                         self.destroy_tray();
                         let _ = self.core_state.kill_child();
+                        self.release_instance_guard();
                         std::process::exit(0);
                     }
-                    Ok(InstallOutcome::RestartRequired) => {
+                    Ok(InstallOutcome::RelaunchPath(path)) => {
                         self.flush_pending_save();
                         self.update_progress = 100.0;
                         window.push_notification(
@@ -1239,12 +1253,13 @@ impl MiniserveApp {
                             ),
                             cx,
                         );
-                        if let Ok(exe) = std::env::current_exe() {
-                            let _ = std::process::Command::new(exe).spawn();
-                        }
                         self.is_quitting.store(true, Ordering::SeqCst);
                         self.destroy_tray();
                         let _ = self.core_state.kill_child();
+                        self.release_instance_guard();
+                        if let Err(e) = std::process::Command::new(&path).spawn() {
+                            log::error!("启动新版应用失败: {e}");
+                        }
                         std::process::exit(0);
                     }
                     Err(e) => {
@@ -1641,6 +1656,7 @@ impl MiniserveApp {
         if self.checking_update || self.update_downloading {
             return;
         }
+        self.flush_pending_save();
         if let Some(update) = self.available_update.clone() {
             if get_package_type() == PackageType::Deb {
                 self.deb_update_prompt_open = true;
@@ -1778,7 +1794,10 @@ mod tests {
     use miniserve_core::i18n::{text, Locale};
     use miniserve_core::state::{AppEvent, AppState, EngineStatus, ServerStatus};
 
-    use super::{handle_headless_msg, interface_options, SharedAppSnapshot, SharedTray, UiMsg};
+    use super::{
+        handle_headless_msg, interface_options, SharedAppSnapshot, SharedInstanceGuard, SharedTray,
+        UiMsg,
+    };
 
     fn test_runtime() -> Arc<tokio::runtime::Runtime> {
         Arc::new(
@@ -1843,6 +1862,7 @@ mod tests {
         let runtime = test_runtime();
         let (tx, _rx) = async_channel::unbounded();
         let tray: SharedTray = Rc::new(RefCell::new(None));
+        let instance_guard: SharedInstanceGuard = Rc::new(RefCell::new(None));
 
         let status = EngineStatus {
             exists: true,
@@ -1856,6 +1876,7 @@ mod tests {
             &runtime,
             &tx,
             &tray,
+            &instance_guard,
         );
 
         let snap = shared.lock().unwrap();
@@ -1889,6 +1910,7 @@ mod tests {
         let runtime = test_runtime();
         let (tx, _rx) = async_channel::unbounded();
         let tray: SharedTray = Rc::new(RefCell::new(None));
+        let instance_guard: SharedInstanceGuard = Rc::new(RefCell::new(None));
 
         handle_headless_msg(
             UiMsg::CoreEvent(AppEvent::ServerProcessEnded(99)),
@@ -1897,6 +1919,7 @@ mod tests {
             &runtime,
             &tx,
             &tray,
+            &instance_guard,
         );
 
         let snap = shared.lock().unwrap();
@@ -1944,6 +1967,7 @@ mod tests {
         let runtime = test_runtime();
         let (tx, _rx) = async_channel::unbounded();
         let tray: SharedTray = Rc::new(RefCell::new(None));
+        let instance_guard: SharedInstanceGuard = Rc::new(RefCell::new(None));
 
         handle_headless_msg(
             UiMsg::CoreEvent(AppEvent::ServerProcessEnded(pid)),
@@ -1952,6 +1976,7 @@ mod tests {
             &runtime,
             &tx,
             &tray,
+            &instance_guard,
         );
 
         let snap = shared.lock().unwrap();
@@ -1980,6 +2005,7 @@ mod tests {
         let runtime = test_runtime();
         let (tx, _rx) = async_channel::unbounded();
         let tray: SharedTray = Rc::new(RefCell::new(None));
+        let instance_guard: SharedInstanceGuard = Rc::new(RefCell::new(None));
 
         // 过期代际不会清除 dirty 标志
         handle_headless_msg(
@@ -1989,6 +2015,7 @@ mod tests {
             &runtime,
             &tx,
             &tray,
+            &instance_guard,
         );
         assert!(shared.lock().unwrap().config_dirty);
     }

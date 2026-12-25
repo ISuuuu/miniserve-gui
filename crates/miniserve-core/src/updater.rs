@@ -46,12 +46,12 @@ pub struct AvailableUpdate {
     pub platform_key: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallOutcome {
     /// 后台更新器/helper 已拉起，调用方必须立即退出当前进程以释放文件锁
     ExitImmediately,
-    /// Linux deb 或 macOS 覆盖完成后需重新拉起自身
-    RestartRequired,
+    /// 覆盖完成，调用方需在清理资源并释放单实例锁后拉起指定路径并退出
+    RelaunchPath(std::path::PathBuf),
 }
 
 #[derive(Debug, Deserialize)]
@@ -232,8 +232,12 @@ pub async fn fetch_update_manifest(url: &str) -> Result<serde_json::Value, Strin
         .map_err(|e| format!("MANIFEST_PARSE_FAILED:{}", e))
 }
 
-pub async fn check_for_update(current_version: &str) -> Result<Option<AvailableUpdate>, String> {
-    let json = fetch_update_manifest(UPDATER_ENDPOINT).await?;
+fn select_update_from_manifest(
+    json: serde_json::Value,
+    current_version: &str,
+    pkg_type: PackageType,
+    platform_key: &str,
+) -> Result<Option<AvailableUpdate>, String> {
     let manifest: UpdateManifest =
         serde_json::from_value(json).map_err(|e| format!("MANIFEST_PARSE_FAILED:{}", e))?;
 
@@ -242,13 +246,18 @@ pub async fn check_for_update(current_version: &str) -> Result<Option<AvailableU
         return Ok(None);
     }
 
-    let pkg_type = get_package_type();
-    let platform_key = current_platform_key(pkg_type);
-    let (url, signature) = manifest
-        .platforms
-        .get(&platform_key)
-        .map(|entry| (entry.url.clone(), entry.signature.clone()))
-        .unwrap_or_default();
+    let (url, signature) = match manifest.platforms.get(platform_key) {
+        Some(entry) if !entry.url.trim().is_empty() => (entry.url.clone(), entry.signature.clone()),
+        _ => {
+            if pkg_type != PackageType::Deb {
+                log::warn!(
+                    "更新清单 v{latest_version} 缺少平台 {platform_key} 的有效下载地址，忽略此次更新提示"
+                );
+                return Ok(None);
+            }
+            (String::new(), String::new())
+        }
+    };
 
     let notes = if !manifest.notes.is_empty() {
         manifest.notes
@@ -267,8 +276,15 @@ pub async fn check_for_update(current_version: &str) -> Result<Option<AvailableU
         pub_date,
         url,
         signature,
-        platform_key,
+        platform_key: platform_key.to_string(),
     }))
+}
+
+pub async fn check_for_update(current_version: &str) -> Result<Option<AvailableUpdate>, String> {
+    let json = fetch_update_manifest(UPDATER_ENDPOINT).await?;
+    let pkg_type = get_package_type();
+    let platform_key = current_platform_key(pkg_type);
+    select_update_from_manifest(json, current_version, pkg_type, &platform_key)
 }
 
 #[cfg(windows)]
@@ -550,10 +566,7 @@ pub async fn download_and_install_update(
         if let Err(e) = crate::autostart::sync_for_path(Path::new(&final_path)) {
             log::warn!("更新后同步开机自启路径失败: {}", e);
         }
-        std::process::Command::new(&final_path)
-            .spawn()
-            .map_err(|e| format!("APPIMAGE_RELAUNCH_FAILED:{}", e))?;
-        Ok(InstallOutcome::ExitImmediately)
+        Ok(InstallOutcome::RelaunchPath(final_path_buf))
     }
 
     #[cfg(target_os = "macos")]
@@ -568,7 +581,7 @@ pub async fn download_and_install_update(
             .args(["+x", &target_path])
             .status()
             .ok();
-        Ok(InstallOutcome::RestartRequired)
+        Ok(InstallOutcome::RelaunchPath(current_exe))
     }
 }
 
@@ -625,5 +638,88 @@ mod tests {
             sig.trusted_comment(),
             "timestamp:1791002018\tfile:miniserve-gui_v0.8.2_portable_x64.zip"
         );
+    }
+
+    #[test]
+    fn test_select_update_from_manifest() {
+        let manifest_with_platform = serde_json::json!({
+            "version": "v0.9.0",
+            "notes": "release notes",
+            "pub_date": "2026-12-25T00:00:00Z",
+            "platforms": {
+                "windows-x86_64": {
+                    "url": "https://example.com/setup.exe",
+                    "signature": "sig-win"
+                }
+            }
+        });
+
+        let selected = select_update_from_manifest(
+            manifest_with_platform.clone(),
+            "0.8.7",
+            PackageType::Installer,
+            "windows-x86_64",
+        )
+        .unwrap()
+        .expect("matching platform should return update");
+        assert_eq!(selected.version, "0.9.0");
+        assert_eq!(selected.notes, "release notes");
+        assert_eq!(selected.pub_date, "2026-12-25T00:00:00Z");
+        assert_eq!(selected.url, "https://example.com/setup.exe");
+        assert_eq!(selected.signature, "sig-win");
+        assert_eq!(selected.platform_key, "windows-x86_64");
+
+        // 同版本返回 None
+        let same_ver = select_update_from_manifest(
+            manifest_with_platform.clone(),
+            "0.9.0",
+            PackageType::Installer,
+            "windows-x86_64",
+        )
+        .unwrap();
+        assert!(same_ver.is_none());
+
+        // 非 DEB 缺少平台返回 None
+        let missing_non_deb = select_update_from_manifest(
+            manifest_with_platform.clone(),
+            "0.8.7",
+            PackageType::AppImage,
+            "linux-x86_64",
+        )
+        .unwrap();
+        assert!(missing_non_deb.is_none());
+
+        // 非 DEB 空 URL 返回 None
+        let empty_url_manifest = serde_json::json!({
+            "version": "0.9.0",
+            "platforms": {
+                "linux-x86_64": {
+                    "url": "   ",
+                    "signature": "sig-linux"
+                }
+            }
+        });
+        let empty_url_non_deb = select_update_from_manifest(
+            empty_url_manifest,
+            "0.8.7",
+            PackageType::AppImage,
+            "linux-x86_64",
+        )
+        .unwrap();
+        assert!(empty_url_non_deb.is_none());
+
+        // DEB 缺少平台仍返回 Some（用于手动下载弹窗提示）
+        let missing_deb = select_update_from_manifest(
+            manifest_with_platform,
+            "0.8.7",
+            PackageType::Deb,
+            "linux-x86_64",
+        )
+        .unwrap()
+        .expect("deb without platform entry should still prompt");
+        assert_eq!(missing_deb.version, "0.9.0");
+        assert!(missing_deb.url.is_empty());
+        assert!(missing_deb.signature.is_empty());
+        assert_eq!(missing_deb.platform_key, "linux-x86_64");
     }
 }

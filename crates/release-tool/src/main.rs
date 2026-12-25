@@ -51,7 +51,7 @@ pub fn sign_bytes_to_tauri_sig(
                 .map_err(|e| format!("解析 minisign 私钥失败: {e}"))?;
             unenc_box
                 .into_unencrypted_secret_key()
-                .or_else(|_| sk_box.into_secret_key(None))
+                .or_else(|_| sk_box.into_secret_key(Some(String::new())))
                 .map_err(|e| format!("解密 minisign 私钥失败: {e}"))?
         }
     };
@@ -291,6 +291,35 @@ mod tests {
 
         // 错误密码必须失败
         assert!(sign_bytes_to_tauri_sig(payload, &sk_raw, Some("wrong"), "test.exe", 0).is_err());
+    }
+
+    #[test]
+    fn test_sign_and_verify_empty_password_encrypted_ed25519() {
+        let kp = KeyPair::generate_encrypted_keypair(KeyAlgorithm::Ed25519, Some(String::new()))
+            .unwrap();
+        let sk_raw = kp.sk.to_box(None).unwrap().to_string();
+        let pk_b64 = BASE64.encode(kp.pk.to_box().unwrap().to_string().as_bytes());
+        let payload = b"empty password encrypted key signature payload";
+
+        let sig_none = sign_bytes_to_tauri_sig(
+            payload,
+            &sk_raw,
+            None,
+            "miniserve-gui_0.9.0_x64-setup.exe",
+            1_791_002_018,
+        )
+        .unwrap();
+        miniserve_core::updater::verify_signature(payload, &sig_none, &pk_b64).unwrap();
+
+        let sig_empty = sign_bytes_to_tauri_sig(
+            payload,
+            &sk_raw,
+            Some(""),
+            "miniserve-gui_0.9.0_x64-setup.exe",
+            1_791_002_018,
+        )
+        .unwrap();
+        miniserve_core::updater::verify_signature(payload, &sig_empty, &pk_b64).unwrap();
     }
 
     #[test]

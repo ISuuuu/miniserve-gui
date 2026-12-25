@@ -21,7 +21,7 @@ use miniserve_core::state::AppState;
 
 use crate::app::{
     handle_headless_msg, spawn_check_engine, spawn_check_update, ActiveWindow, MiniserveApp,
-    SharedAppSnapshot, SharedTray, UiMsg,
+    SharedAppSnapshot, SharedInstanceGuard, SharedTray, UiMsg,
 };
 use crate::tray::TrayController;
 use crate::window_ctrl::{extract_hwnd, show_window};
@@ -54,6 +54,7 @@ fn open_main_window(
     tx: Sender<UiMsg>,
     is_quitting: Arc<AtomicBool>,
     tray: SharedTray,
+    instance_guard: SharedInstanceGuard,
     active_window: ActiveWindow,
 ) {
     let (initial_size, min_size) = initial_window_sizes(cfg!(target_os = "linux"));
@@ -87,6 +88,7 @@ fn open_main_window(
                 tx,
                 is_quitting,
                 tray,
+                instance_guard,
                 active_window,
             )
         });
@@ -113,6 +115,7 @@ fn spawn_app_message_loop(
     runtime: Arc<tokio::runtime::Runtime>,
     is_quitting: Arc<AtomicBool>,
     tray: SharedTray,
+    instance_guard: SharedInstanceGuard,
     active_window: ActiveWindow,
 ) {
     cx.spawn(async move |cx| {
@@ -142,6 +145,7 @@ fn spawn_app_message_loop(
                     is_quitting.store(true, Ordering::SeqCst);
                     tray.borrow_mut().take();
                     let _ = core_state.kill_child();
+                    instance_guard.borrow_mut().take();
                     cx.update(|cx| cx.quit());
                     break;
                 }
@@ -165,6 +169,7 @@ fn spawn_app_message_loop(
                         let tx = tx.clone();
                         let is_quitting = is_quitting.clone();
                         let tray = tray.clone();
+                        let instance_guard = instance_guard.clone();
                         let active_window = active_window.clone();
                         cx.update(|cx| {
                             open_main_window(
@@ -177,6 +182,7 @@ fn spawn_app_message_loop(
                                 tx,
                                 is_quitting,
                                 tray,
+                                instance_guard,
                                 active_window,
                             );
                         });
@@ -207,7 +213,15 @@ fn spawn_app_message_loop(
                         }
                     }
                     if let Some(unhandled) = pending {
-                        handle_headless_msg(unhandled, &shared, &core_state, &runtime, &tx, &tray);
+                        handle_headless_msg(
+                            unhandled,
+                            &shared,
+                            &core_state,
+                            &runtime,
+                            &tx,
+                            &tray,
+                            &instance_guard,
+                        );
                     }
                 }
             }
@@ -243,11 +257,12 @@ fn main() {
 
     let (tx, rx) = async_channel::unbounded::<UiMsg>();
     let tx_wake = tx.clone();
-    let Some(_instance_guard) = single_instance::acquire_or_wake(is_autostart, move || {
+    let Some(instance_guard) = single_instance::acquire_or_wake(is_autostart, move || {
         let _ = tx_wake.send_blocking(UiMsg::ShowWindow);
     }) else {
         return;
     };
+    let instance_guard: SharedInstanceGuard = Rc::new(RefCell::new(Some(instance_guard)));
 
     let core_state = Arc::new(AppState::default());
     let runtime = Arc::new(
@@ -305,6 +320,7 @@ fn main() {
                 runtime.clone(),
                 is_quitting.clone(),
                 tray.clone(),
+                instance_guard.clone(),
                 active_window.clone(),
             );
 
@@ -321,6 +337,7 @@ fn main() {
                     tx.clone(),
                     is_quitting.clone(),
                     tray.clone(),
+                    instance_guard.clone(),
                     active_window.clone(),
                 );
             } else {

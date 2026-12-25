@@ -185,6 +185,8 @@ jobs:
           OUT_DIR="${RUNNER_TEMP}/linux-release"
           mkdir -p "$OUT_DIR"
 
+          ldd target/release/miniserve-gui || true
+
           bash packaging/linux/build-deb.sh "$VER" target/release/miniserve-gui "$OUT_DIR"
           bash packaging/linux/build-appimage.sh "$VER" target/release/miniserve-gui "$OUT_DIR"
 
@@ -224,22 +226,22 @@ jobs:
             NOTES="$INPUT_BODY"
           fi
 
-          ESCAPED_NOTES=$(echo "$NOTES" | jq -sR .)
+          SIG_DIR=$(mktemp -d)
+          trap 'rm -rf "$SIG_DIR"' EXIT
 
-          gh release download "$TAG" -p "*.sig" -R "${{ github.repository }}" || true
+          gh release download "$TAG" -p "*.sig" -D "$SIG_DIR" -R "${{ github.repository }}"
 
-          echo "{" > latest.json
-          echo "  \"version\": \"$TAG\"," >> latest.json
-          echo "  \"notes\": $ESCAPED_NOTES," >> latest.json
-          echo "  \"pub_date\": \"$(date -u +'%Y-%m-%dT%H:%M:%SZ')\"," >> latest.json
-          echo "  \"platforms\": {" >> latest.json
+          PUB_DATE=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+          jq -n \
+            --arg version "$TAG" \
+            --arg notes "$NOTES" \
+            --arg pub_date "$PUB_DATE" \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {}}' > latest.json
 
-          first=true
-          for sig_file in *.sig; do
-            if [ "$sig_file" = "*.sig" ]; then break; fi
-
-            sig_content=$(cat "$sig_file")
-            file_name="${sig_file%.sig}"
+          shopt -s nullglob
+          for sig_file in "$SIG_DIR"/*.sig; do
+            sig_content=$(tr -d '\r\n' < "$sig_file")
+            file_name=$(basename "${sig_file%.sig}")
 
             platform=""
             if [[ "$file_name" == *"-setup.exe" ]]; then
@@ -254,20 +256,26 @@ jobs:
 
             url="https://github.com/${{ github.repository }}/releases/download/$TAG/$file_name"
 
-            if [ "$first" = true ]; then
-              first=false
-            else
-              echo "    ," >> latest.json
-            fi
-
-            echo "    \"$platform\": {" >> latest.json
-            echo "      \"signature\": \"$sig_content\"," >> latest.json
-            echo "      \"url\": \"$url\"" >> latest.json
-            echo "    }" >> latest.json
+            jq \
+              --arg platform "$platform" \
+              --arg signature "$sig_content" \
+              --arg url "$url" \
+              '.platforms[$platform] = {signature: $signature, url: $url}' \
+              latest.json > latest.json.tmp
+            mv latest.json.tmp latest.json
           done
 
-          echo "  }" >> latest.json
-          echo "}" >> latest.json
+          for required in windows-x86_64 windows-x86_64-portable linux-x86_64; do
+            jq -e --arg p "$required" '
+              .platforms[$p] != null
+              and (.platforms[$p].url | type == "string" and length > 0)
+              and (.platforms[$p].signature | type == "string" and length > 0)
+            ' latest.json >/dev/null || {
+              echo "::error::latest.json is missing valid url/signature for platform: $required"
+              cat latest.json
+              exit 1
+            }
+          done
 
           echo "Generated latest.json:"
           cat latest.json

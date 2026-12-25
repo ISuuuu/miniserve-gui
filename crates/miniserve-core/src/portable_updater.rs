@@ -247,6 +247,27 @@ fn replace_executable(source_exe: &Path, target_exe: &Path) -> Result<(), String
     Ok(())
 }
 
+fn rename_with_retry<F>(mut op: F, max_attempts: usize, delay: Duration) -> std::io::Result<()>
+where
+    F: FnMut() -> std::io::Result<()>,
+{
+    let attempts = max_attempts.max(1);
+    let mut last_err = None;
+    for attempt in 0..attempts {
+        match op() {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(err),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt + 1 < attempts && !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+            }
+        }
+    }
+    Err(last_err.expect("at least one attempt ran"))
+}
+
 fn commit_executable<F>(
     new_exe: &Path,
     target_exe: &Path,
@@ -256,7 +277,12 @@ fn commit_executable<F>(
 where
     F: FnOnce(&Path, &Path) -> std::io::Result<()>,
 {
-    fs::rename(target_exe, backup_exe).map_err(|e| e.to_string())?;
+    rename_with_retry(
+        || fs::rename(target_exe, backup_exe),
+        5,
+        Duration::from_millis(200),
+    )
+    .map_err(|e| e.to_string())?;
     if let Err(error) = move_new(new_exe, target_exe) {
         if let Err(rollback_error) = fs::rename(backup_exe, target_exe) {
             return Err(format!(
@@ -454,5 +480,54 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read(&target).unwrap(), b"old");
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rename_with_retry_succeeds_after_transient_errors() {
+        let mut attempts = 0;
+        let result = rename_with_retry(
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "temporarily locked",
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+            5,
+            Duration::ZERO,
+        );
+        assert!(result.is_ok());
+        assert_eq!(attempts, 3);
+
+        let mut exhausted_attempts = 0;
+        let exhausted = rename_with_retry(
+            || {
+                exhausted_attempts += 1;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "still locked",
+                ))
+            },
+            3,
+            Duration::ZERO,
+        );
+        assert!(exhausted.is_err());
+        assert_eq!(exhausted_attempts, 3);
+
+        let mut not_found_attempts = 0;
+        let not_found = rename_with_retry(
+            || {
+                not_found_attempts += 1;
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"))
+            },
+            5,
+            Duration::ZERO,
+        );
+        assert_eq!(not_found.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(not_found_attempts, 1);
     }
 }
