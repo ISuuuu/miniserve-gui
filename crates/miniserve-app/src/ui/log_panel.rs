@@ -1,10 +1,12 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use miniserve_core::i18n::{text, Locale};
 
 use crate::app::MiniserveApp;
+use crate::ui::theme::Palette;
 
 fn log_line_color(line: &str) -> Hsla {
     let lower = line.to_lowercase();
@@ -24,19 +26,9 @@ fn log_line_color(line: &str) -> Hsla {
 
 pub fn render_log_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl IntoElement {
     let locale: Locale = app.locale;
-    let is_dark = app.is_dark;
-    let header_bg = if is_dark {
-        rgb(0x0f172a)
-    } else {
-        rgb(0xffffff)
-    };
-    let text_main = if is_dark {
-        rgb(0xf8fafc)
-    } else {
-        rgb(0x0f172a)
-    };
-    let border = cx.theme().border;
+    let p = Palette::for_mode(app.is_dark);
     let logs = app.logs.clone();
+    let log_count = logs.len();
 
     div()
         .flex_1()
@@ -45,8 +37,9 @@ pub fn render_log_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> i
         .rounded(px(10.0))
         .overflow_hidden()
         .border_1()
-        .border_color(border)
-        .bg(header_bg)
+        .border_color(p.border)
+        .bg(p.surface)
+        .shadow_sm()
         .flex()
         .flex_col()
         .child(
@@ -55,25 +48,46 @@ pub fn render_log_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> i
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(16.0))
-                .py(px(8.0))
+                .px(px(18.0))
+                .py(px(9.0))
                 .border_b_1()
-                .border_color(border)
+                .border_color(p.border)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .text_sm()
+                        .gap(px(8.0))
+                        .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(text_main)
-                        .child(Icon::new(IconName::FileText).small())
-                        .child(text(locale, "log.title")),
+                        .text_color(p.text_main)
+                        .child(
+                            Icon::new(IconName::FileText)
+                                .size(px(14.0))
+                                .text_color(p.text_muted),
+                        )
+                        .child(text(locale, "log.title"))
+                        .when(log_count > 0, |el| {
+                            el.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded_full()
+                                    .bg(p.surface_subtle)
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_muted)
+                                    .child(log_count.to_string()),
+                            )
+                        }),
                 )
                 .child(
                     Button::new("btn-clear-logs")
                         .ghost()
                         .xsmall()
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(6.0))
+                        .text_size(px(12.0))
                         .label(text(locale, "log.clear"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.clear_logs(cx);
@@ -87,28 +101,34 @@ pub fn render_log_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> i
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .bg(rgb(0x0f172a))
-                .px(px(16.0))
-                .py(px(12.0))
+                .bg(p.terminal_bg)
+                .px(px(18.0))
+                .py(px(14.0))
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
                 .font_family(cx.theme().mono_font_family.clone())
-                .text_xs()
+                .text_size(px(12.0))
+                .line_height(px(21.0))
                 .child(if logs.is_empty() {
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
                         .text_color(rgb(0x64748b))
-                        .child(div().text_color(rgb(0x6366f1)).child("$"))
+                        .child(
+                            div()
+                                .text_color(rgb(0x6366f1))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("$"),
+                        )
                         .child(text(locale, "log.empty"))
+                        .child(div().text_color(rgb(0x34d399)).child("▊"))
                         .into_any_element()
                 } else {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
+                        .gap(px(3.0))
                         .children(logs.into_iter().map(|entry| {
                             let color = log_line_color(&entry.text);
                             div()

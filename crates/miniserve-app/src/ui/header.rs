@@ -1,17 +1,18 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use miniserve_core::i18n::{text, Locale};
 
 use crate::app::MiniserveApp;
+use crate::ui::theme::{status_badge, Palette};
 
 pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl IntoElement {
     let locale: Locale = app.locale;
     let is_dark = app.is_dark;
+    let p = Palette::for_mode(is_dark);
     let running = app.server_status.running;
     let server_loading = app.server_loading;
     let engine_exists = app.engine_status.exists;
@@ -21,29 +22,6 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
     let update_downloading = app.update_downloading;
     let update_progress = app.update_progress;
     let has_update = app.has_update;
-    let menu_open = app.menu_open;
-
-    let bg = if is_dark {
-        rgb(0x0f172a)
-    } else {
-        rgb(0xffffff)
-    };
-    let border = cx.theme().border;
-    let menu_bg = if is_dark {
-        rgb(0x1e293b)
-    } else {
-        rgb(0xffffff)
-    };
-    let hover_bg = if is_dark {
-        rgb(0x334155)
-    } else {
-        rgb(0xf1f5f9)
-    };
-    let text_main = if is_dark {
-        rgb(0xf8fafc)
-    } else {
-        rgb(0x0f172a)
-    };
 
     let start_label = if running {
         text(locale, "header.restart")
@@ -82,11 +60,12 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(16.0))
+                .px(px(20.0))
                 .py(px(10.0))
-                .bg(bg)
+                .bg(p.surface)
                 .border_b_1()
-                .border_color(border)
+                .border_color(p.border)
+                .shadow_sm()
                 .child(
                     div()
                         .flex()
@@ -97,6 +76,11 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
                                 .success()
                                 .outline()
                                 .small()
+                                .h(px(28.0))
+                                .px(px(11.0))
+                                .rounded(px(8.0))
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
                                 .loading(server_loading)
                                 .icon(Icon::new(IconName::Play))
                                 .label(start_label)
@@ -110,6 +94,11 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
                                     .danger()
                                     .outline()
                                     .small()
+                                    .h(px(28.0))
+                                    .px(px(11.0))
+                                    .rounded(px(8.0))
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .loading(server_loading)
                                     .icon(Icon::new(IconName::Pause))
                                     .label(text(locale, "header.stop"))
@@ -123,15 +112,31 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
                         .child(if engine_exists {
-                            Tag::success().small().child(engine_tag_text)
+                            status_badge(
+                                engine_tag_text,
+                                p.success_dot,
+                                p.success_soft,
+                                p.success_border,
+                                p.success,
+                            )
                         } else {
-                            Tag::warning().small().child(engine_tag_text)
+                            status_badge(
+                                engine_tag_text,
+                                p.warning_dot,
+                                p.warning_soft,
+                                p.warning_border,
+                                p.warning,
+                            )
                         })
                         .child(
                             Button::new("btn-engine")
                                 .small()
+                                .h(px(28.0))
+                                .px(px(11.0))
+                                .rounded(px(8.0))
+                                .text_size(px(13.0))
                                 .when(!engine_exists, |b| b.primary())
                                 .when(engine_exists, |b| b.outline())
                                 .loading(engine_downloading)
@@ -146,10 +151,13 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
                                     this.download_engine_action(window, cx);
                                 })),
                         )
+                        .child(div().w(px(1.0)).h(px(16.0)).bg(p.border))
                         .child(
                             Button::new("btn-theme")
-                                .ghost()
+                                .secondary()
                                 .small()
+                                .size(px(28.0))
+                                .rounded(px(9999.0))
                                 .icon(Icon::new(if is_dark {
                                     IconName::Sun
                                 } else {
@@ -162,93 +170,29 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
                         .child(
                             div()
                                 .relative()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
                                 .child(
-                                    Button::new("btn-menu")
-                                        .ghost()
+                                    Button::new("btn-settings")
+                                        .secondary()
                                         .small()
+                                        .size(px(28.0))
+                                        .rounded(px(9999.0))
                                         .icon(Icon::new(IconName::Settings))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.menu_open = !this.menu_open;
-                                            this.path_history_open = false;
-                                            cx.notify();
+                                            this.open_settings(cx);
                                         })),
                                 )
                                 .when(has_update, |el| {
                                     el.child(
                                         div()
                                             .absolute()
-                                            .top(px(2.0))
-                                            .right(px(2.0))
-                                            .size(px(8.0))
+                                            .top(px(-1.0))
+                                            .right(px(-1.0))
+                                            .size(px(9.0))
                                             .rounded_full()
-                                            .bg(rgb(0xf43f5e)),
-                                    )
-                                })
-                                .when(menu_open, |el| {
-                                    el.child(deferred(
-                                        div()
-                                            .id("header-menu-popup")
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .absolute()
-                                            .top(px(34.0))
-                                            .right_0()
-                                            .w(px(148.0))
-                                            .p(px(4.0))
-                                            .rounded(px(8.0))
-                                            .bg(menu_bg)
+                                            .bg(p.danger_dot)
                                             .border_1()
-                                            .border_color(border)
-                                            .shadow_md()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .id("menu-item-settings")
-                                                    .px(px(10.0))
-                                                    .py(px(6.0))
-                                                    .rounded(px(6.0))
-                                                    .text_sm()
-                                                    .text_color(text_main)
-                                                    .cursor_pointer()
-                                                    .hover(move |s| s.bg(hover_bg))
-                                                    .child(text(locale, "header.settings"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.open_settings(cx);
-                                                    })),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("menu-item-about")
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .px(px(10.0))
-                                                    .py(px(6.0))
-                                                    .rounded(px(6.0))
-                                                    .text_sm()
-                                                    .text_color(text_main)
-                                                    .cursor_pointer()
-                                                    .hover(move |s| s.bg(hover_bg))
-                                                    .child(text(locale, "header.about"))
-                                                    .when(has_update, |row| {
-                                                        row.child(
-                                                            div()
-                                                                .size(px(7.0))
-                                                                .rounded_full()
-                                                                .bg(rgb(0xf43f5e)),
-                                                        )
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.open_about(cx);
-                                                    })),
-                                            ),
-                                    ))
+                                            .border_color(p.surface),
+                                    )
                                 }),
                         ),
                 ),
@@ -256,11 +200,11 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
         .when(engine_downloading, |el| {
             el.child(
                 div()
-                    .px(px(16.0))
-                    .py(px(4.0))
-                    .bg(bg)
+                    .px(px(20.0))
+                    .py(px(6.0))
+                    .bg(p.surface)
                     .border_b_1()
-                    .border_color(border)
+                    .border_color(p.border)
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -273,8 +217,8 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_size(px(12.0))
+                            .text_color(p.text_muted)
                             .child(format!("{:.1}%", engine_progress)),
                     ),
             )
@@ -286,11 +230,11 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
             };
             el.child(
                 div()
-                    .px(px(16.0))
-                    .py(px(4.0))
-                    .bg(bg)
+                    .px(px(20.0))
+                    .py(px(6.0))
+                    .bg(p.surface)
                     .border_b_1()
-                    .border_color(border)
+                    .border_color(p.border)
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -303,8 +247,8 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_size(px(12.0))
+                            .text_color(p.text_muted)
                             .child(label),
                     ),
             )

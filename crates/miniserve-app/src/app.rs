@@ -9,7 +9,7 @@ use async_channel::Sender;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::NotificationType;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{IndexPath, Theme, ThemeMode, WindowExt};
+use gpui_kit::component::{IndexPath, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use miniserve_core::autostart;
@@ -421,6 +421,13 @@ pub fn handle_headless_msg(
         }
         UiMsg::AutostartUpdated(Ok(enabled)) => {
             snap.autostart_enabled = enabled;
+            if !enabled && snap.config.silent_start {
+                snap.config.silent_start = false;
+                snap.save_debounce_gen = snap.save_debounce_gen.wrapping_add(1);
+                if let Err(e) = save_config(&snap.config) {
+                    log::error!("保存配置失败: {e}");
+                }
+            }
         }
         UiMsg::AutostartUpdated(Err(e)) => {
             log::warn!("设置开机自启失败: {e}");
@@ -470,10 +477,8 @@ pub struct MiniserveApp {
     next_log_id: u64,
     pub log_scroll_handle: ScrollHandle,
 
-    pub menu_open: bool,
     pub path_history_open: bool,
     pub settings_open: bool,
-    pub about_open: bool,
     pub deb_update_prompt_open: bool,
     pub hovered_feature: Option<&'static str>,
 
@@ -610,15 +615,7 @@ impl MiniserveApp {
             ),
             _ => false,
         };
-        Theme::change(
-            if is_dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            Some(window),
-            cx,
-        );
+        ui::theme::apply_app_theme(is_dark, Some(window), cx);
 
         let window_hwnd = extract_hwnd(window);
         let app_icon = Some(Arc::new(Image::from_bytes(
@@ -831,10 +828,8 @@ impl MiniserveApp {
             logs,
             next_log_id,
             log_scroll_handle: ScrollHandle::new(),
-            menu_open: false,
             path_history_open: false,
             settings_open: false,
-            about_open: false,
             deb_update_prompt_open: false,
             hovered_feature: None,
             autostart_enabled,
@@ -1159,6 +1154,10 @@ impl MiniserveApp {
                 match result {
                     Ok(enabled) => {
                         self.autostart_enabled = enabled;
+                        if !enabled && self.config.silent_start {
+                            self.config.silent_start = false;
+                            self.schedule_save(cx);
+                        }
                     }
                     Err(e) => {
                         log::warn!("设置开机自启失败: {e}");
@@ -1352,15 +1351,7 @@ impl MiniserveApp {
     pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_dark = !self.is_dark;
         self.config.theme = if self.is_dark { "dark" } else { "light" }.into();
-        Theme::change(
-            if self.is_dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            Some(window),
-            cx,
-        );
+        ui::theme::apply_app_theme(self.is_dark, Some(window), cx);
         self.schedule_save(cx);
         cx.notify();
     }
@@ -1422,17 +1413,9 @@ impl MiniserveApp {
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.menu_open = false;
-        self.about_open = false;
+        self.path_history_open = false;
         self.settings_open = true;
         self.autostart_enabled = autostart::is_enabled().unwrap_or(false);
-        cx.notify();
-    }
-
-    pub fn open_about(&mut self, cx: &mut Context<Self>) {
-        self.menu_open = false;
-        self.settings_open = false;
-        self.about_open = true;
         cx.notify();
     }
 
@@ -1542,19 +1525,15 @@ impl MiniserveApp {
 
 impl Render for MiniserveApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let app_bg = if self.is_dark {
-            rgb(0x080c14)
-        } else {
-            rgb(0xfafafa)
-        };
-        let has_overlay = self.menu_open || self.path_history_open;
+        let p = ui::theme::Palette::for_mode(self.is_dark);
+        let has_overlay = self.path_history_open;
 
         div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(app_bg)
+            .bg(p.app_bg)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
@@ -1565,11 +1544,7 @@ impl Render for MiniserveApp {
                     } else if this.settings_open {
                         this.settings_open = false;
                         changed = true;
-                    } else if this.about_open {
-                        this.about_open = false;
-                        changed = true;
-                    } else if this.menu_open || this.path_history_open {
-                        this.menu_open = false;
+                    } else if this.path_history_open {
                         this.path_history_open = false;
                         changed = true;
                     }
@@ -1582,7 +1557,6 @@ impl Render for MiniserveApp {
                 el.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        this.menu_open = false;
                         this.path_history_open = false;
                         cx.notify();
                     }),
@@ -1602,7 +1576,8 @@ impl Render for MiniserveApp {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .p(px(14.0))
+                            .px(px(16.0))
+                            .py(px(14.0))
                             .flex()
                             .flex_col()
                             .gap(px(12.0))
@@ -1614,11 +1589,8 @@ impl Render for MiniserveApp {
             .when(self.settings_open, |el| {
                 el.child(ui::settings_modal::render_settings_modal(self, cx))
             })
-            .when(self.about_open, |el| {
-                el.child(ui::about_modal::render_about_modal(self, cx))
-            })
             .when(self.deb_update_prompt_open, |el| {
-                el.child(ui::about_modal::render_deb_update_modal(self, cx))
+                el.child(ui::settings_modal::render_deb_update_modal(self, cx))
             })
     }
 }

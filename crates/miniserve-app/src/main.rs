@@ -214,6 +214,10 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            gpui_kit::component::Theme::update(cx, |theme| {
+                theme.notification.placement = Anchor::TopCenter;
+                theme.notification.margins.top = px(56.0);
+            });
 
             // 初始化系统托盘（应用生命周期内常驻，退出时显式销毁避免残留幽灵图标）
             let tx_show = tx.clone();

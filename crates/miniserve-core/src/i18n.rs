@@ -86,6 +86,8 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "header.settings" => "设置",
 
             "settings.title" => "设置",
+            "settings.modalTitle" => "设置与关于",
+            "settings.modalSubtitle" => "偏好配置与软件版本信息",
             "settings.groupGeneral" => "常规与网络",
             "settings.groupStartup" => "启动行为",
             "settings.language" => "界面语言",
@@ -106,6 +108,8 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "about.checkUpdate" => "检查软件更新",
             "about.updateNow" => "立即更新",
             "about.close" => "关闭",
+            "about.githubRepo" => "项目主页",
+            "about.upstream" => "底层引擎",
 
             "config.basic" => "基础配置",
             "config.sharePath" => "分享路径",
@@ -196,6 +200,8 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "header.settings" => "Settings",
 
             "settings.title" => "Settings",
+            "settings.modalTitle" => "Settings & About",
+            "settings.modalSubtitle" => "Preferences & Application Info",
             "settings.groupGeneral" => "General & Network",
             "settings.groupStartup" => "Startup",
             "settings.language" => "Language",
@@ -220,6 +226,8 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
             "about.checkUpdate" => "Check for Updates",
             "about.updateNow" => "Update Now",
             "about.close" => "Close",
+            "about.githubRepo" => "GitHub Repository",
+            "about.upstream" => "Core Engine",
 
             "config.basic" => "Basic Settings",
             "config.sharePath" => "Share Path",
@@ -392,5 +400,19 @@ mod tests {
             translate_update_error(Locale::En, "CUSTOM_ERR"),
             "CUSTOM_ERR"
         );
+    }
+
+    #[test]
+    fn test_settings_about_i18n_keys() {
+        let keys = [
+            "settings.modalTitle",
+            "settings.modalSubtitle",
+            "about.githubRepo",
+            "about.upstream",
+        ];
+        for key in keys {
+            assert!(!text(Locale::ZhCn, key).is_empty(), "missing zh-CN: {key}");
+            assert!(!text(Locale::En, key).is_empty(), "missing en: {key}");
+        }
     }
 }

@@ -1,16 +1,17 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use miniserve_core::i18n::{text, Locale};
 
 use crate::app::MiniserveApp;
+use crate::ui::theme::{pill_badge, Palette};
 
 pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl IntoElement {
     let locale: Locale = app.locale;
     let is_dark = app.is_dark;
+    let p = Palette::for_mode(is_dark);
     let running = app.server_status.running;
     let pid = app.server_status.pid;
     let urls = app.server_urls.clone();
@@ -20,72 +21,62 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
         .and_then(|o| o.clone());
     let copy_success = app.copy_success.clone();
 
-    let card_bg = if is_dark {
-        rgb(0x0f172a)
-    } else {
-        rgb(0xffffff)
-    };
-    let border = cx.theme().border;
-    let text_main = if is_dark {
-        rgb(0xf8fafc)
-    } else {
-        rgb(0x0f172a)
-    };
-    let text_muted = cx.theme().muted_foreground;
-    let item_bg = if is_dark {
-        rgb(0x1e293b)
-    } else {
-        rgb(0xf8fafc)
-    };
-    let item_hover = if is_dark {
-        hsla(217.0 / 360.0, 0.91, 0.60, 0.14)
-    } else {
-        hsla(221.0 / 360.0, 0.83, 0.53, 0.08)
-    };
-    let link_color = if is_dark {
-        rgb(0x60a5fa)
-    } else {
-        rgb(0x2563eb)
-    };
-    let qr_bg = if is_dark {
-        rgb(0x1e293b)
-    } else {
-        rgb(0xfafafa)
-    };
+    let primary_soft = p.primary_soft;
+    let primary_border = p.primary_border;
+    let surface_subtle = p.surface_subtle;
+    let link_color = p.primary;
+    let success_fg = p.success;
 
     div()
         .flex_shrink_0()
         .w_full()
         .rounded(px(10.0))
-        .bg(card_bg)
+        .bg(p.surface)
         .border_1()
-        .border_color(border)
+        .border_color(p.border)
+        .shadow_sm()
         .when(running, |card| {
-            let pid_label = match (locale, pid) {
-                (_, Some(p)) => format!("PID {p}"),
-                (_, None) => "PID -".to_string(),
+            let pid_label = match pid {
+                Some(p) => format!("PID {p}"),
+                None => "PID -".to_string(),
             };
             card.child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(16.0))
+                    .px(px(18.0))
                     .py(px(10.0))
                     .border_b_1()
-                    .border_color(border)
+                    .border_color(p.border)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
-                            .text_sm()
+                            .gap(px(8.0))
+                            .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_main)
-                            .child(Icon::new(IconName::Cpu).small())
+                            .text_color(p.text_main)
+                            .child(
+                                div()
+                                    .size(px(8.0))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(p.success_dot),
+                            )
+                            .child(
+                                Icon::new(IconName::Cpu)
+                                    .size(px(14.0))
+                                    .text_color(p.text_muted),
+                            )
                             .child(text(locale, "status.running")),
                     )
-                    .child(Tag::success().small().child(pid_label)),
+                    .child(pill_badge(
+                        pid_label,
+                        p.success_soft,
+                        p.success_border,
+                        p.success,
+                    )),
             )
             .child(
                 div()
@@ -93,17 +84,19 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
                     .items_center()
                     .justify_between()
                     .gap(px(20.0))
-                    .p(px(16.0))
+                    .px(px(18.0))
+                    .py(px(16.0))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .max_h(px(160.0))
+                            .max_h(px(168.0))
                             .id("url-list-scroll")
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
+                            .items_center()
+                            .gap(px(7.0))
                             .children(urls.into_iter().enumerate().map(|(idx, url)| {
                                 let is_active = hovered_idx == Some(idx);
                                 let copied = copy_success.contains(&idx);
@@ -111,19 +104,27 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
                                 let copy_url = url.clone();
                                 div()
                                     .id(("url-row", idx))
+                                    .w_full()
+                                    .max_w(px(480.0))
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap(px(8.0))
-                                    .px(px(12.0))
-                                    .py(px(6.0))
+                                    .gap(px(10.0))
+                                    .px(px(14.0))
+                                    .py(px(7.0))
                                     .rounded(px(8.0))
-                                    .bg(if is_active {
-                                        item_hover
+                                    .border_1()
+                                    .border_color(if is_active {
+                                        primary_border
                                     } else {
-                                        item_bg.into()
+                                        transparent_black()
                                     })
-                                    .hover(move |s| s.bg(item_hover))
+                                    .bg(if is_active {
+                                        primary_soft
+                                    } else {
+                                        surface_subtle
+                                    })
+                                    .hover(move |s| s.bg(primary_soft).border_color(primary_border))
                                     .on_hover(cx.listener(move |this, hovered, _, cx| {
                                         if *hovered {
                                             this.hovered_url_idx = Some(idx);
@@ -140,7 +141,7 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
                                             .overflow_hidden()
                                             .text_ellipsis()
                                             .whitespace_nowrap()
-                                            .text_sm()
+                                            .text_size(px(13.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(link_color)
                                             .cursor_pointer()
@@ -153,6 +154,11 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
                                         Button::new(("url-copy", idx))
                                             .ghost()
                                             .xsmall()
+                                            .h(px(24.0))
+                                            .px(px(8.0))
+                                            .rounded(px(6.0))
+                                            .text_size(px(12.0))
+                                            .when(copied, |b| b.text_color(success_fg))
                                             .icon(Icon::new(if copied {
                                                 IconName::Check
                                             } else {
@@ -171,18 +177,24 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
                     )
                     .child(
                         div()
-                            .size(px(150.0))
+                            .size(px(152.0))
                             .flex_shrink_0()
-                            .rounded(px(8.0))
-                            .bg(qr_bg)
+                            .rounded(px(10.0))
+                            .bg(p.qr_bg)
                             .border_1()
-                            .border_color(border)
+                            .border_color(p.border)
                             .flex()
                             .items_center()
                             .justify_center()
                             .overflow_hidden()
                             .child(if let Some(qr) = qr_to_show {
-                                img(qr).size(px(134.0)).rounded(px(6.0)).into_any_element()
+                                div()
+                                    .p(px(5.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(0xffffff))
+                                    .when(is_dark, |el| el.opacity(0.92))
+                                    .child(img(qr).size(px(128.0)).rounded(px(4.0)))
+                                    .into_any_element()
                             } else {
                                 div()
                                     .flex()
@@ -191,11 +203,11 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
                                     .justify_center()
                                     .gap(px(8.0))
                                     .px(px(10.0))
-                                    .text_color(text_muted)
-                                    .child(Icon::new(IconName::QrCode).size(px(40.0)).opacity(0.45))
+                                    .text_color(p.text_muted)
+                                    .child(Icon::new(IconName::QrCode).size(px(44.0)).opacity(0.38))
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(11.0))
                                             .text_center()
                                             .child(text(locale, "status.qrHint")),
                                     )
@@ -207,8 +219,8 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
         .when(!running, |card| {
             card.child(
                 div()
-                    .py(px(28.0))
-                    .px(px(16.0))
+                    .py(px(22.0))
+                    .px(px(18.0))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -216,19 +228,31 @@ pub fn render_status_card(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
                     .gap(px(8.0))
                     .child(
                         div()
+                            .size(px(34.0))
+                            .rounded(px(10.0))
+                            .bg(p.surface_subtle)
+                            .border_1()
+                            .border_color(p.border)
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(text_main)
-                            .child(Icon::new(IconName::Cpu).small())
+                            .justify_center()
+                            .child(
+                                Icon::new(IconName::Cpu)
+                                    .size(px(16.0))
+                                    .text_color(p.text_muted),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text_main)
                             .child(text(locale, "status.notRunning")),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(text_muted)
+                            .text_size(px(12.5))
+                            .text_color(p.text_muted)
                             .child(text(locale, "status.hint")),
                     ),
             )
