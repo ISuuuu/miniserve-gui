@@ -58,7 +58,30 @@ Function .onInit
   ${If} $INSTDIR == "$PROGRAMFILES64\${PRODUCT_NAME}"
     ReadRegStr $0 HKLM "${UNINSTKEY}" "InstallLocation"
     ${If} $0 != ""
-      StrCpy $INSTDIR $0
+      StrCpy $1 $0 1
+      ${If} $1 == '"'
+        StrCpy $0 $0 "" 1
+      ${EndIf}
+      StrCpy $1 $0 1 -1
+      ${If} $1 == '"'
+        StrCpy $0 $0 -1
+      ${EndIf}
+      ${If} $0 != ""
+        StrCpy $INSTDIR $0
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ; 兼容旧版 tauri-plugin-updater：含 /UPDATE 或 /P 参数时强制静默，不弹语言选择框和安装向导
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    SetSilent silent
+  ${Else}
+    ClearErrors
+    ${GetOptions} $R0 "/P" $R1
+    ${IfNot} ${Errors}
+      SetSilent silent
     ${EndIf}
   ${EndIf}
   ; 非静默安装时支持弹出语言选择（静默升级自动跳过）
@@ -99,7 +122,21 @@ Section "MainSection" SEC01
   wait_exit_done:
 
   SetOutPath "$INSTDIR"
-  File "/oname=miniserve-gui.exe" "${BINARY_PATH}"
+  SetOverwrite on
+  StrCpy $R4 0
+  copy_exe_loop:
+    ClearErrors
+    File "/oname=miniserve-gui.exe" "${BINARY_PATH}"
+    ${IfNot} ${Errors}
+      Goto copy_exe_done
+    ${EndIf}
+    IntOp $R4 $R4 + 1
+    ${If} $R4 >= 5
+      Goto copy_exe_done
+    ${EndIf}
+    Sleep 500
+    Goto copy_exe_loop
+  copy_exe_done:
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -125,15 +162,37 @@ Section "MainSection" SEC01
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKLM "${UNINSTKEY}" "EstimatedSize" "$0"
 
-  ; 兼容新版 /R 参数以及旧版 v0.8.2 tauri-plugin-updater（静默且强杀了仍在运行的旧进程）
+  ; 兼容新版 /R 参数以及旧版 tauri-plugin-updater（/UPDATE、/P 或静默且强杀了仍在运行的旧进程）
+  StrCpy $R5 "0"
   ${GetParameters} $R0
+  ClearErrors
   ${GetOptions} $R0 "/R" $R1
   ${IfNot} ${Errors}
-    Call LaunchAppAsUser
-  ${ElseIf} ${Silent}
-    ${If} $R2 == "1"
-      Call LaunchAppAsUser
+    StrCpy $R5 "1"
+  ${EndIf}
+  ${If} $R5 == "0"
+    ClearErrors
+    ${GetOptions} $R0 "/UPDATE" $R1
+    ${IfNot} ${Errors}
+      StrCpy $R5 "1"
     ${EndIf}
+  ${EndIf}
+  ${If} $R5 == "0"
+    ClearErrors
+    ${GetOptions} $R0 "/P" $R1
+    ${IfNot} ${Errors}
+      StrCpy $R5 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R5 == "0"
+    ${If} ${Silent}
+      ${If} $R2 == "1"
+        StrCpy $R5 "1"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R5 == "1"
+    Call LaunchAppAsUser
   ${EndIf}
 SectionEnd
 
