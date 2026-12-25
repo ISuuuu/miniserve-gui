@@ -37,6 +37,10 @@ jobs:
           key: gpui-x86_64-unknown-linux-gnu
 
       - name: Build miniserve-gui (release)
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "true"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "z"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
         run: cargo build --release -p miniserve-app
 
       - name: Build Linux packages (deb, AppImage)

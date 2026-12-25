@@ -20,7 +20,7 @@ raw-window-handle = "0.6"
 rfd = "0.18"
 single-instance = "0.3"
 log = "0.4"
-env_logger = "0.11"
+env_logger = { version = "0.11", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]

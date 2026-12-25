@@ -53,5 +53,5 @@ EOF
 
 mkdir -p "$OUTPUT_DIR"
 OUT_DEB="${OUTPUT_DIR}/${PKG_NAME}_${VERSION}_${ARCH}.deb"
-dpkg-deb --root-owner-group --build "$PKG_ROOT" "$OUT_DEB"
+dpkg-deb --root-owner-group -Zxz -z9 --build "$PKG_ROOT" "$OUT_DEB"
 echo "Built DEB: $OUT_DEB"

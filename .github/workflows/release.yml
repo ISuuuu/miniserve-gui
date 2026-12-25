@@ -195,7 +195,7 @@ jobs:
           New-Item -ItemType File -Path (Join-Path $PORTABLE_DIR "data/.keep") -Force | Out-Null
 
           Push-Location $OUT_DIR
-          7z a -tzip -mx=7 $ZIP_PATH $ROOT_NAME
+          7z a -tzip -mx=9 -mfb=258 -mpass=15 $ZIP_PATH $ROOT_NAME
           Pop-Location
 
           # 3. 使用纯 Rust release-tool 签名（输出与旧 Tauri updater 一致的 Base64 minisign 签名）
