@@ -37,7 +37,8 @@ BrandingText "${PRODUCT_NAME}"
 !define MUI_ICON "${ICON_PATH}"
 !define MUI_UNICON "${ICON_PATH}"
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\miniserve-gui.exe"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION "LaunchAppAsUser"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -59,13 +60,35 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
+Function LaunchAppAsUser
+  ; 通过 explorer.exe 以普通桌面用户会话降权启动，避免继承安装器的管理员令牌
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\miniserve-gui.exe"'
+FunctionEnd
+
 Section "MainSection" SEC01
   SetRegView 64
   SetShellVarContext all
 
-  ; 静默升级场景：等待旧进程释放文件锁后温和结束残留进程
-  nsExec::ExecToStack 'taskkill /F /IM miniserve-gui.exe /T'
-  Sleep 500
+  ; 静默升级场景：先等待旧进程自然退出（最多约 2 秒），若仍残留再强制结束并记录需重启标志
+  StrCpy $R2 "0"
+  StrCpy $R3 0
+  wait_exit_loop:
+    nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq miniserve-gui.exe" /NH | find /I "miniserve-gui.exe"'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      Goto wait_exit_done
+    ${EndIf}
+    IntOp $R3 $R3 + 1
+    ${If} $R3 >= 4
+      nsExec::ExecToStack 'taskkill /F /IM miniserve-gui.exe /T'
+      Sleep 500
+      StrCpy $R2 "1"
+      Goto wait_exit_done
+    ${EndIf}
+    Sleep 500
+    Goto wait_exit_loop
+  wait_exit_done:
 
   SetOutPath "$INSTDIR"
   File "/oname=miniserve-gui.exe" "${BINARY_PATH}"
@@ -91,11 +114,15 @@ Section "MainSection" SEC01
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKLM "${UNINSTKEY}" "EstimatedSize" "$0"
 
-  ; 兼容旧版更新器传递的 /R 参数：安装完成后自动拉起应用
+  ; 兼容新版 /R 参数以及旧版 v0.8.2 tauri-plugin-updater（静默且强杀了仍在运行的旧进程）
   ${GetParameters} $R0
   ${GetOptions} $R0 "/R" $R1
   ${IfNot} ${Errors}
-    Exec '"$INSTDIR\miniserve-gui.exe"'
+    Call LaunchAppAsUser
+  ${ElseIf} ${Silent}
+    ${If} $R2 == "1"
+      Call LaunchAppAsUser
+    ${EndIf}
   ${EndIf}
 SectionEnd
 

@@ -109,7 +109,7 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
 
             "config.basic" => "基础配置",
             "config.sharePath" => "分享路径",
-            "config.sharePathPlaceholder" => "选择或输入文件夹路径",
+            "config.sharePathPlaceholder" => "请选择要分享的文件夹",
             "config.removePathHistory" => "移除此记录",
             "config.port" => "端口",
             "config.interface" => "绑定网卡",
@@ -223,7 +223,7 @@ pub fn text(locale: Locale, key: &str) -> &'static str {
 
             "config.basic" => "Basic Settings",
             "config.sharePath" => "Share Path",
-            "config.sharePathPlaceholder" => "Select or enter folder path",
+            "config.sharePathPlaceholder" => "Select a folder to share",
             "config.removePathHistory" => "Remove from history",
             "config.port" => "Port",
             "config.interface" => "Interface",

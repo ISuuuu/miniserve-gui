@@ -177,6 +177,9 @@ pub fn render_config_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .child(path_display)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if !this.config.path_history.is_empty() {
                                         this.path_history_open = !this.path_history_open;
@@ -200,6 +203,9 @@ pub fn render_config_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -
                             el.child(deferred(
                                 div()
                                     .id("path-history-popover")
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
                                     .absolute()
                                     .top(px(32.0))
                                     .left_0()
@@ -238,13 +244,23 @@ pub fn render_config_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -
                                             })
                                             .child(
                                                 div()
+                                                    .id(("path-history-select", i))
                                                     .flex_1()
                                                     .min_w_0()
                                                     .overflow_hidden()
                                                     .text_ellipsis()
                                                     .whitespace_nowrap()
                                                     .text_xs()
-                                                    .child(item),
+                                                    .cursor_pointer()
+                                                    .child(item)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.select_history_path(
+                                                                &select_path,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
                                             )
                                             .child(
                                                 Button::new(("path-history-del", i))
@@ -261,9 +277,6 @@ pub fn render_config_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -
                                                         },
                                                     )),
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.select_history_path(&select_path, cx);
-                                            }))
                                     })),
                             ))
                         }),

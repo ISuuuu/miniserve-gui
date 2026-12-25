@@ -70,15 +70,46 @@ pub async fn start_server(
         child.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = child.spawn().map_err(|e| e.to_string())?;
+    let child = child.spawn().map_err(|e| e.to_string())?;
+
+    // 在 child 移交给 state.child 之前，若提前返回 Err，确保终止并回收子进程，避免泄漏孤儿进程。
+    struct ChildGuard<'a> {
+        child: Option<std::process::Child>,
+        state: &'a AppState,
+    }
+    impl Drop for ChildGuard<'_> {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.child.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+                #[cfg(windows)]
+                {
+                    if let Ok(mut job_guard) = self.state.job_handle.lock() {
+                        if let Some(job) = job_guard.take() {
+                            unsafe {
+                                crate::job_object::close_job(job);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut child_guard = ChildGuard {
+        child: Some(child),
+        state,
+    };
 
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
         let job = crate::job_object::create_kill_on_close_job()?;
-        let process_handle = child.as_raw_handle();
-        unsafe {
-            crate::job_object::assign_process_to_job(job, process_handle)?;
+        let process_handle = child_guard.child.as_ref().unwrap().as_raw_handle();
+        if let Err(e) = unsafe { crate::job_object::assign_process_to_job(job, process_handle) } {
+            unsafe {
+                crate::job_object::close_job(job);
+            }
+            return Err(e);
         }
         if let Ok(mut job_guard) = state.job_handle.lock() {
             *job_guard = Some(job);
@@ -86,8 +117,20 @@ pub async fn start_server(
         log::info!("Child process assigned to job object (kill-on-close)");
     }
 
-    let stdout = child.stdout.take().map(BufReader::new);
-    let stderr = child.stderr.take().map(BufReader::new);
+    let stdout = child_guard
+        .child
+        .as_mut()
+        .unwrap()
+        .stdout
+        .take()
+        .map(BufReader::new);
+    let stderr = child_guard
+        .child
+        .as_mut()
+        .unwrap()
+        .stderr
+        .take()
+        .map(BufReader::new);
 
     let (tx_route, rx_route) = std::sync::mpsc::channel();
     let (tx_started, rx_started) = std::sync::mpsc::channel();
@@ -161,7 +204,13 @@ pub async fn start_server(
     let mut random_route = None;
     let mut started = false;
     while start_time.elapsed() < max_wait {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+        if let Some(status) = child_guard
+            .child
+            .as_mut()
+            .unwrap()
+            .try_wait()
+            .map_err(|e| e.to_string())?
+        {
             let cmd_str = std::iter::once(engine_path_for_log.to_string_lossy().to_string())
                 .chain(args_for_log)
                 .collect::<Vec<_>>()
@@ -187,7 +236,13 @@ pub async fn start_server(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+    if let Some(status) = child_guard
+        .child
+        .as_mut()
+        .unwrap()
+        .try_wait()
+        .map_err(|e| e.to_string())?
+    {
         let cmd_str = std::iter::once(engine_path_for_log.to_string_lossy().to_string())
             .chain(args_for_log)
             .collect::<Vec<_>>()
@@ -221,7 +276,7 @@ pub async fn start_server(
         log::warn!("miniserve 未在预期时间内输出监听 URL，但端口已确认监听，继续");
     }
 
-    let pid = child.id();
+    let pid = child_guard.child.as_ref().unwrap().id();
     let route_suffix = random_route.clone().unwrap_or_default();
     let urls: Vec<String> = if config.interfaces == "0.0.0.0" || config.interfaces == "::" {
         let ips = get_local_ips();
@@ -247,8 +302,8 @@ pub async fn start_server(
     let url = urls.first().cloned();
 
     {
-        let mut child_guard = state.child.lock().map_err(|e| e.to_string())?;
-        *child_guard = Some(child);
+        let mut state_child = state.child.lock().map_err(|e| e.to_string())?;
+        *state_child = child_guard.child.take();
     }
     {
         let mut url_guard = state.server_url.lock().map_err(|e| e.to_string())?;

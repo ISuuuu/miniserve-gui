@@ -93,7 +93,7 @@ pub fn render_log_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> i
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .font_family("Consolas")
+                .font_family(cx.theme().mono_font_family.clone())
                 .text_xs()
                 .child(if logs.is_empty() {
                     div()

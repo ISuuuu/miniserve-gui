@@ -7,7 +7,7 @@ const LOCK_NAME: &str = "com.kim.miniserve-gui.single-instance";
 const PIPE_NAME: &str = r"\\.\pipe\com.kim.miniserve-gui.wake";
 
 pub struct InstanceGuard {
-    _guard: SingleInstance,
+    _guard: Option<SingleInstance>,
 }
 
 /// 尝试获取单实例锁。
@@ -21,13 +21,15 @@ pub fn acquire_or_wake(
         Ok(i) => i,
         Err(e) => {
             log::warn!("创建单实例锁失败，继续启动: {e}");
-            return None;
+            return Some(InstanceGuard { _guard: None });
         }
     };
 
     if instance.is_single() {
         spawn_wake_listener(on_wake);
-        Some(InstanceGuard { _guard: instance })
+        Some(InstanceGuard {
+            _guard: Some(instance),
+        })
     } else {
         if !is_autostart {
             send_wake_signal();
@@ -52,7 +54,7 @@ fn spawn_wake_listener(on_wake: impl Fn() + Send + 'static) {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
         use windows::core::PCWSTR;
-        use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
         use windows::Win32::Storage::FileSystem::{ReadFile, PIPE_ACCESS_INBOUND};
         use windows::Win32::System::Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
@@ -83,7 +85,11 @@ fn spawn_wake_listener(on_wake: impl Fn() + Send + 'static) {
             }
 
             let connected = unsafe { ConnectNamedPipe(pipe, None) };
-            if connected.is_ok() {
+            let is_connected = match connected {
+                Ok(()) => true,
+                Err(ref err) => err.code() == ERROR_PIPE_CONNECTED.to_hresult(),
+            };
+            if is_connected {
                 let mut buf = [0u8; 16];
                 let mut read = 0u32;
                 let ok = unsafe { ReadFile(pipe, Some(&mut buf), Some(&mut read), None) };

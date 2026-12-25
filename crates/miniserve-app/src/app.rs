@@ -1,9 +1,11 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use async_channel::{Receiver, Sender};
+use async_channel::Sender;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::NotificationType;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
@@ -25,7 +27,9 @@ use miniserve_core::updater::{
 use crate::assets::APP_ICON_PNG;
 use crate::tray::TrayController;
 use crate::ui;
-use crate::window_ctrl::{extract_hwnd, hide_window, show_window};
+#[cfg(windows)]
+use crate::window_ctrl::hide_window;
+use crate::window_ctrl::{extract_hwnd, show_window};
 
 const MAX_LOG_LINES: usize = 200;
 
@@ -85,18 +89,364 @@ pub enum UiMsg {
     },
     UpdateInstallFinished(Result<InstallOutcome, String>),
     AutostartUpdated(Result<bool, String>),
-    ClearCopyBadge(usize),
+    ClearCopyBadge {
+        idx: usize,
+        token: u64,
+    },
     DebouncedSave(u64),
 }
 
+/// 跨窗口生命周期共享的应用状态快照（支持 Linux 关窗销毁后继续后台运行与重建窗口）。
+pub struct SharedAppSnapshot {
+    pub config: ServerConfig,
+    pub locale: Locale,
+    pub is_autostart_launch: bool,
+
+    pub engine_status: EngineStatus,
+    pub engine_downloading: bool,
+    pub engine_progress: f64,
+
+    pub server_status: ServerStatus,
+    pub server_urls: Vec<String>,
+    pub server_loading: bool,
+    pub qr_images: Vec<Option<Arc<Image>>>,
+    pub qr_request_id: u64,
+
+    pub logs: Vec<LogEntry>,
+    pub next_log_id: u64,
+
+    pub autostart_enabled: bool,
+
+    pub has_update: bool,
+    pub available_update: Option<AvailableUpdate>,
+    pub checking_update: bool,
+    pub update_downloading: bool,
+    pub update_progress: f64,
+
+    pub save_debounce_gen: u64,
+}
+
+impl SharedAppSnapshot {
+    pub fn new(
+        config: ServerConfig,
+        locale: Locale,
+        is_autostart_launch: bool,
+        autostart_enabled: bool,
+    ) -> Self {
+        Self {
+            config,
+            locale,
+            is_autostart_launch,
+            engine_status: EngineStatus {
+                exists: false,
+                version: None,
+                path: String::new(),
+            },
+            engine_downloading: false,
+            engine_progress: 0.0,
+            server_status: ServerStatus {
+                running: false,
+                pid: None,
+                url: None,
+                urls: Vec::new(),
+                port: None,
+            },
+            server_urls: Vec::new(),
+            server_loading: false,
+            qr_images: Vec::new(),
+            qr_request_id: 0,
+            logs: Vec::new(),
+            next_log_id: 1,
+            autostart_enabled,
+            has_update: false,
+            available_update: None,
+            checking_update: false,
+            update_downloading: false,
+            update_progress: 0.0,
+            save_debounce_gen: 0,
+        }
+    }
+
+    fn push_log(&mut self, line: String) {
+        self.push_logs(vec![line]);
+    }
+
+    fn push_logs(&mut self, lines: Vec<String>) {
+        if lines.is_empty() {
+            return;
+        }
+        for line in lines {
+            self.logs.push(LogEntry {
+                id: self.next_log_id,
+                text: line,
+            });
+            self.next_log_id += 1;
+        }
+        if self.logs.len() > MAX_LOG_LINES {
+            let drain = self.logs.len() - MAX_LOG_LINES;
+            self.logs.drain(0..drain);
+        }
+    }
+}
+
+pub fn spawn_check_engine(
+    state: Arc<AppState>,
+    runtime: Arc<tokio::runtime::Runtime>,
+    tx: Sender<UiMsg>,
+) {
+    runtime.spawn(async move {
+        let result = get_engine_status(&state).await;
+        let _ = tx.send(UiMsg::EngineChecked(result)).await;
+    });
+}
+
+pub fn spawn_check_update(runtime: Arc<tokio::runtime::Runtime>, tx: Sender<UiMsg>, silent: bool) {
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    runtime.spawn(async move {
+        let result = check_for_update(&version).await;
+        let _ = tx.send(UiMsg::UpdateChecked { silent, result }).await;
+    });
+}
+
+fn spawn_generate_qr_codes_bg(
+    runtime: &Arc<tokio::runtime::Runtime>,
+    tx: &Sender<UiMsg>,
+    request_id: u64,
+    urls: Vec<String>,
+) {
+    let tx = tx.clone();
+    runtime.spawn(async move {
+        let images = tokio::task::spawn_blocking(move || {
+            urls.into_iter()
+                .map(|url| {
+                    generate_qr_image(&url)
+                        .ok()
+                        .map(|qr| Arc::new(Image::from_bytes(ImageFormat::Png, qr.png_bytes)))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let _ = tx.send(UiMsg::QrGenerated { request_id, images }).await;
+    });
+}
+
+fn spawn_start_server_bg(
+    runtime: &Arc<tokio::runtime::Runtime>,
+    core_state: &Arc<AppState>,
+    ui_tx: &Sender<UiMsg>,
+    cfg: ServerConfig,
+    silent: bool,
+) {
+    let target_path = cfg.path.clone();
+    let state = core_state.clone();
+    let ui_tx = ui_tx.clone();
+    let (core_tx, core_rx) = std::sync::mpsc::channel();
+    spawn_core_event_bridge(core_rx, ui_tx.clone());
+
+    runtime.spawn(async move {
+        let result = start_server(cfg, &state, Some(core_tx)).await;
+        let _ = ui_tx
+            .send(UiMsg::ServerStartFinished {
+                silent,
+                path: target_path,
+                result,
+            })
+            .await;
+    });
+}
+
+pub type ActiveWindow = Arc<Mutex<Option<(AnyWindowHandle, Entity<MiniserveApp>)>>>;
+pub type SharedTray = Rc<RefCell<Option<TrayController>>>;
+
+/// 在无窗口驻留托盘状态（Linux 静默启动或关闭主窗口后）处理后台消息。
+pub fn handle_headless_msg(
+    msg: UiMsg,
+    shared: &Arc<Mutex<SharedAppSnapshot>>,
+    core_state: &Arc<AppState>,
+    runtime: &Arc<tokio::runtime::Runtime>,
+    tx: &Sender<UiMsg>,
+    tray: &SharedTray,
+) {
+    let Ok(mut snap) = shared.lock() else {
+        return;
+    };
+    let locale = snap.locale;
+    match msg {
+        UiMsg::ShowWindow | UiMsg::QuitApp => {}
+        UiMsg::CoreEvent(event) => match event {
+            AppEvent::EngineDownloadProgress(pct) => {
+                snap.engine_progress = pct.clamp(0.0, 100.0);
+            }
+            AppEvent::UpdateDownloadProgress { downloaded, total } => {
+                if total > 0 {
+                    snap.update_progress = ((downloaded as f64 / total as f64) * 100.0).min(99.9);
+                }
+            }
+            AppEvent::ServerStarted(urls) => {
+                snap.push_log(format!("Server event: {:?}", urls));
+            }
+            AppEvent::ServerStopped => {}
+            AppEvent::ServerLogBatch(batch) => {
+                snap.push_logs(batch);
+            }
+        },
+        UiMsg::EngineChecked(result) => match result {
+            Ok(status) => {
+                let was_autostart = snap.is_autostart_launch;
+                snap.is_autostart_launch = false;
+                snap.engine_status = status;
+                if was_autostart && snap.engine_status.exists && !snap.config.path.is_empty() {
+                    snap.server_loading = true;
+                    let cfg = snap.config.clone();
+                    snap.push_log(text(locale, "messages.startingService").to_string());
+                    drop(snap);
+                    spawn_start_server_bg(runtime, core_state, tx, cfg, true);
+                }
+            }
+            Err(e) => {
+                snap.push_log(format!("Check engine failed: {e}"));
+            }
+        },
+        UiMsg::EngineDownloaded(result) => {
+            snap.engine_downloading = false;
+            if result.is_ok() {
+                snap.engine_progress = 100.0;
+                drop(snap);
+                spawn_check_engine(core_state.clone(), runtime.clone(), tx.clone());
+            }
+        }
+        UiMsg::ServerStartFinished { path, result, .. } => {
+            snap.server_loading = false;
+            match result {
+                Ok(status) => {
+                    let urls = if !status.urls.is_empty() {
+                        status.urls.clone()
+                    } else {
+                        status.url.clone().into_iter().collect()
+                    };
+                    snap.server_status = status;
+                    snap.server_urls = urls.clone();
+                    if add_path_history(&mut snap.config, &path) {
+                        snap.save_debounce_gen = snap.save_debounce_gen.wrapping_add(1);
+                        if let Err(e) = save_config(&snap.config) {
+                            log::error!("保存配置失败: {e}");
+                        }
+                    }
+                    if !urls.is_empty() {
+                        let joined = urls.join(", ");
+                        snap.push_log(match locale {
+                            Locale::ZhCn => format!("服务已启动: {joined}"),
+                            Locale::En => format!("Service started: {joined}"),
+                        });
+                        snap.qr_request_id = snap.qr_request_id.wrapping_add(1);
+                        let req_id = snap.qr_request_id;
+                        drop(snap);
+                        spawn_generate_qr_codes_bg(runtime, tx, req_id, urls);
+                    }
+                }
+                Err(e) => {
+                    snap.push_log(match locale {
+                        Locale::ZhCn => format!("启动失败: {e}"),
+                        Locale::En => format!("Start failed: {e}"),
+                    });
+                }
+            }
+        }
+        UiMsg::ServerStopFinished(result) => {
+            snap.server_loading = false;
+            if result.is_ok() {
+                snap.server_status = ServerStatus {
+                    running: false,
+                    pid: None,
+                    url: None,
+                    urls: Vec::new(),
+                    port: None,
+                };
+                snap.server_urls.clear();
+                snap.qr_images.clear();
+                snap.qr_request_id = snap.qr_request_id.wrapping_add(1);
+                let msg = text(locale, "messages.serviceStopped").to_string();
+                snap.push_log(msg);
+            }
+        }
+        UiMsg::QrGenerated { request_id, images } => {
+            if request_id == snap.qr_request_id {
+                snap.qr_images = images;
+            }
+        }
+        UiMsg::FolderPicked(Some(path)) => {
+            snap.config.path = path.clone();
+            add_path_history(&mut snap.config, &path);
+            snap.save_debounce_gen = snap.save_debounce_gen.wrapping_add(1);
+            if let Err(e) = save_config(&snap.config) {
+                log::error!("保存配置失败: {e}");
+            }
+        }
+        UiMsg::FolderPicked(None) => {}
+        UiMsg::UpdateChecked { result, .. } => {
+            snap.checking_update = false;
+            match result {
+                Ok(Some(update)) => {
+                    snap.has_update = true;
+                    snap.available_update = Some(update);
+                }
+                Ok(None) => {
+                    snap.has_update = false;
+                    snap.available_update = None;
+                }
+                Err(_) => {}
+            }
+        }
+        UiMsg::UpdateInstallFinished(result) => {
+            snap.update_downloading = false;
+            match result {
+                Ok(InstallOutcome::ExitImmediately) => {
+                    tray.borrow_mut().take();
+                    let _ = core_state.kill_child();
+                    std::process::exit(0);
+                }
+                Ok(InstallOutcome::RestartRequired) => {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).spawn();
+                    }
+                    tray.borrow_mut().take();
+                    let _ = core_state.kill_child();
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    snap.push_log(format!("Update failed: {e}"));
+                }
+            }
+        }
+        UiMsg::AutostartUpdated(Ok(enabled)) => {
+            snap.autostart_enabled = enabled;
+        }
+        UiMsg::AutostartUpdated(Err(e)) => {
+            log::warn!("设置开机自启失败: {e}");
+        }
+        UiMsg::ClearCopyBadge { .. } => {}
+        UiMsg::DebouncedSave(gen) => {
+            if gen == snap.save_debounce_gen {
+                if let Err(e) = save_config(&snap.config) {
+                    log::error!("保存配置失败: {e}");
+                }
+            }
+        }
+    }
+}
+
 pub struct MiniserveApp {
+    #[cfg_attr(windows, allow(dead_code))]
+    pub shared: Arc<Mutex<SharedAppSnapshot>>,
     pub core_state: Arc<AppState>,
     pub runtime: Arc<tokio::runtime::Runtime>,
     pub tx: Sender<UiMsg>,
     pub is_quitting: Arc<AtomicBool>,
     pub window_hwnd: Option<isize>,
-    pub tray: Option<TrayController>,
+    pub tray: SharedTray,
     pub app_icon: Option<Arc<Image>>,
+    focus_handle: FocusHandle,
 
     pub config: ServerConfig,
     pub locale: Locale,
@@ -148,7 +498,6 @@ pub struct MiniserveApp {
 
     save_debounce_gen: u64,
     _subscriptions: Vec<Subscription>,
-    _msg_task: Task<()>,
 }
 
 fn interface_options(locale: Locale) -> Vec<SelectOption> {
@@ -198,15 +547,61 @@ impl MiniserveApp {
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
-        config: ServerConfig,
+        shared: Arc<Mutex<SharedAppSnapshot>>,
         core_state: Arc<AppState>,
         runtime: Arc<tokio::runtime::Runtime>,
         tx: Sender<UiMsg>,
-        rx: Receiver<UiMsg>,
-        is_autostart_launch: bool,
         is_quitting: Arc<AtomicBool>,
+        tray: SharedTray,
+        active_window: ActiveWindow,
     ) -> Self {
-        let locale = resolve_locale(&config.language);
+        let (
+            config,
+            locale,
+            is_autostart_launch,
+            engine_status,
+            engine_downloading,
+            engine_progress,
+            server_status,
+            server_urls,
+            server_loading,
+            qr_images,
+            qr_request_id,
+            logs,
+            next_log_id,
+            autostart_enabled,
+            has_update,
+            available_update,
+            checking_update,
+            update_downloading,
+            update_progress,
+            save_debounce_gen,
+        ) = {
+            let snap = shared.lock().expect("shared snapshot mutex poisoned");
+            (
+                snap.config.clone(),
+                snap.locale,
+                snap.is_autostart_launch,
+                snap.engine_status.clone(),
+                snap.engine_downloading,
+                snap.engine_progress,
+                snap.server_status.clone(),
+                snap.server_urls.clone(),
+                snap.server_loading,
+                snap.qr_images.clone(),
+                snap.qr_request_id,
+                snap.logs.clone(),
+                snap.next_log_id,
+                snap.autostart_enabled,
+                snap.has_update,
+                snap.available_update.clone(),
+                snap.checking_update,
+                snap.update_downloading,
+                snap.update_progress,
+                snap.save_debounce_gen,
+            )
+        };
+
         let is_dark = match config.theme.as_str() {
             "dark" => true,
             "system" => matches!(
@@ -230,43 +625,46 @@ impl MiniserveApp {
             ImageFormat::Png,
             APP_ICON_PNG.to_vec(),
         )));
+        let focus_handle = cx.focus_handle();
 
-        // 初始化系统托盘
-        let tx_show = tx.clone();
-        let tx_quit = tx.clone();
-        let tray = match TrayController::new(
-            text(locale, "tray.show"),
-            text(locale, "tray.quit"),
-            move || {
-                let _ = tx_show.send_blocking(UiMsg::ShowWindow);
-            },
-            move || {
-                let _ = tx_quit.send_blocking(UiMsg::QuitApp);
-            },
-        ) {
-            Ok(t) => Some(t),
-            Err(e) => {
-                log::warn!("系统托盘初始化失败: {e}");
-                None
-            }
-        };
-
-        // 拦截窗口关闭事件：非退出状态时隐藏到托盘
+        // 拦截窗口关闭事件：Windows 隐藏到托盘，非 Windows 销毁窗口并驻留托盘（退出时清理资源）
         let is_quitting_close = is_quitting.clone();
         let core_state_close = core_state.clone();
-        window.on_window_should_close(cx, move |window, _cx| {
+        let tray_close = tray.clone();
+        let active_window_close = active_window.clone();
+        window.on_window_should_close(cx, move |window, cx| {
             if is_quitting_close.load(Ordering::SeqCst) {
+                tray_close.borrow_mut().take();
                 let _ = core_state_close.kill_child();
                 true
             } else {
-                hide_window(extract_hwnd(window));
-                false
+                #[cfg(windows)]
+                {
+                    let _ = (&active_window_close, cx);
+                    hide_window(extract_hwnd(window));
+                    false
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = window;
+                    if let Ok(mut slot) = active_window_close.lock() {
+                        if let Some((_, view)) = slot.take() {
+                            view.read(cx).sync_to_shared();
+                        }
+                    }
+                    true
+                }
             }
         });
 
         // 创建表单状态
-        let port_input =
-            cx.new(|cx| InputState::new(window, cx).default_value(config.port.to_string()));
+        let port_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(config.port.to_string())
+                .validate(|s, _| {
+                    s.is_empty() || (s.len() <= 5 && s.bytes().all(|b| b.is_ascii_digit()))
+                })
+        });
         let username_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(text(locale, "config.usernamePlaceholder"))
@@ -303,9 +701,11 @@ impl MiniserveApp {
 
         // 订阅输入与下拉变更
         let mut subs = Vec::new();
-        subs.push(
-            cx.subscribe(&port_input, |this, state, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
+        subs.push(cx.subscribe_in(
+            &port_input,
+            window,
+            |this, state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
                     let raw = state.read(cx).value();
                     if let Ok(port) = raw.trim().parse::<u16>() {
                         if port >= 1 {
@@ -314,8 +714,29 @@ impl MiniserveApp {
                         }
                     }
                 }
-            }),
-        );
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    let raw = state.read(cx).value();
+                    let valid = raw.trim().parse::<u16>().ok().filter(|&p| p >= 1);
+                    match valid {
+                        Some(port) => {
+                            if this.config.port != port {
+                                this.config.port = port;
+                                this.schedule_save(cx);
+                            }
+                            let canonical = port.to_string();
+                            if raw.as_ref() != canonical {
+                                state.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                            }
+                        }
+                        None => {
+                            let fallback = this.config.port.to_string();
+                            state.update(cx, |s, cx| s.set_value(fallback, window, cx));
+                        }
+                    }
+                }
+                InputEvent::Focus => {}
+            },
+        ));
         subs.push(
             cx.subscribe(&username_input, |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -382,21 +803,8 @@ impl MiniserveApp {
             },
         ));
 
-        // 后台消息消费循环（事件驱动，无轮询开销）
-        let msg_task = cx.spawn_in(window, async move |view, cx| {
-            while let Ok(msg) = rx.recv().await {
-                let should_stop = view
-                    .update_in(cx, |this, window, cx| this.handle_msg(msg, window, cx))
-                    .unwrap_or(true);
-                if should_stop {
-                    break;
-                }
-            }
-        });
-
-        let autostart_enabled = autostart::is_enabled().unwrap_or(false);
-
-        let app = Self {
+        Self {
+            shared,
             core_state,
             runtime,
             tx,
@@ -404,33 +812,24 @@ impl MiniserveApp {
             window_hwnd,
             tray,
             app_icon,
+            focus_handle,
             config,
             locale,
             is_dark,
             is_autostart_launch,
-            engine_status: EngineStatus {
-                exists: false,
-                version: None,
-                path: String::new(),
-            },
-            engine_downloading: false,
-            engine_progress: 0.0,
-            server_status: ServerStatus {
-                running: false,
-                pid: None,
-                url: None,
-                urls: Vec::new(),
-                port: None,
-            },
-            server_urls: Vec::new(),
-            server_loading: false,
-            qr_images: Vec::new(),
-            qr_request_id: 0,
+            engine_status,
+            engine_downloading,
+            engine_progress,
+            server_status,
+            server_urls,
+            server_loading,
+            qr_images,
+            qr_request_id,
             hovered_url_idx: None,
             copy_success: HashSet::new(),
             copy_timers: std::collections::HashMap::new(),
-            logs: Vec::new(),
-            next_log_id: 1,
+            logs,
+            next_log_id,
             log_scroll_handle: ScrollHandle::new(),
             menu_open: false,
             path_history_open: false,
@@ -440,11 +839,11 @@ impl MiniserveApp {
             hovered_feature: None,
             autostart_enabled,
             autostart_busy: false,
-            has_update: false,
-            available_update: None,
-            checking_update: false,
-            update_downloading: false,
-            update_progress: 0.0,
+            has_update,
+            available_update,
+            checking_update,
+            update_downloading,
+            update_progress,
             port_input,
             username_input,
             password_input,
@@ -453,43 +852,57 @@ impl MiniserveApp {
             interface_select,
             color_scheme_select,
             language_select,
-            save_debounce_gen: 0,
+            save_debounce_gen,
             _subscriptions: subs,
-            _msg_task: msg_task,
-        };
+        }
+    }
 
-        // 初始化异步探测：引擎状态 + 静默检查更新
-        app.spawn_check_engine();
-        app.spawn_check_update(true);
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn sync_to_shared(&self) {
+        if let Ok(mut snap) = self.shared.lock() {
+            snap.config = self.config.clone();
+            snap.locale = self.locale;
+            snap.is_autostart_launch = self.is_autostart_launch;
+            snap.engine_status = self.engine_status.clone();
+            snap.engine_downloading = self.engine_downloading;
+            snap.engine_progress = self.engine_progress;
+            snap.server_status = self.server_status.clone();
+            snap.server_urls = self.server_urls.clone();
+            snap.server_loading = self.server_loading;
+            snap.qr_images = self.qr_images.clone();
+            snap.qr_request_id = self.qr_request_id;
+            snap.logs = self.logs.clone();
+            snap.next_log_id = self.next_log_id;
+            snap.autostart_enabled = self.autostart_enabled;
+            snap.has_update = self.has_update;
+            snap.available_update = self.available_update.clone();
+            snap.checking_update = self.checking_update;
+            snap.update_downloading = self.update_downloading;
+            snap.update_progress = self.update_progress;
+            snap.save_debounce_gen = self.save_debounce_gen;
+        }
+    }
 
-        app
+    fn destroy_tray(&self) {
+        self.tray.borrow_mut().take();
     }
 
     fn spawn_check_engine(&self) {
-        let state = self.core_state.clone();
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            let result = get_engine_status(&state).await;
-            let _ = tx.send(UiMsg::EngineChecked(result)).await;
-        });
+        spawn_check_engine(
+            self.core_state.clone(),
+            self.runtime.clone(),
+            self.tx.clone(),
+        );
     }
 
-    fn spawn_check_update(&self, silent: bool) {
-        let tx = self.tx.clone();
-        let version = env!("CARGO_PKG_VERSION").to_string();
-        self.runtime.spawn(async move {
-            let result = check_for_update(&version).await;
-            let _ = tx.send(UiMsg::UpdateChecked { silent, result }).await;
-        });
-    }
-
-    fn handle_msg(&mut self, msg: UiMsg, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn handle_msg(&mut self, msg: UiMsg, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match msg {
             UiMsg::ShowWindow => {
                 show_window(self.window_hwnd, window);
             }
             UiMsg::QuitApp => {
                 self.is_quitting.store(true, Ordering::SeqCst);
+                self.destroy_tray();
                 let _ = self.core_state.kill_child();
                 cx.quit();
                 return true;
@@ -708,6 +1121,7 @@ impl MiniserveApp {
                         self.update_progress = 100.0;
                         self.push_log(text(self.locale, "update.downloadFinished").to_string());
                         self.is_quitting.store(true, Ordering::SeqCst);
+                        self.destroy_tray();
                         let _ = self.core_state.kill_child();
                         std::process::exit(0);
                     }
@@ -724,6 +1138,7 @@ impl MiniserveApp {
                             let _ = std::process::Command::new(exe).spawn();
                         }
                         self.is_quitting.store(true, Ordering::SeqCst);
+                        self.destroy_tray();
                         let _ = self.core_state.kill_child();
                         std::process::exit(0);
                     }
@@ -758,9 +1173,11 @@ impl MiniserveApp {
                 }
                 cx.notify();
             }
-            UiMsg::ClearCopyBadge(idx) => {
-                self.copy_success.remove(&idx);
-                cx.notify();
+            UiMsg::ClearCopyBadge { idx, token } => {
+                if self.copy_timers.get(&idx).copied() == Some(token) {
+                    self.copy_success.remove(&idx);
+                    cx.notify();
+                }
             }
             UiMsg::DebouncedSave(gen) => {
                 if gen == self.save_debounce_gen {
@@ -852,22 +1269,7 @@ impl MiniserveApp {
         cx.notify();
 
         let cfg = self.config.clone();
-        let target_path = cfg.path.clone();
-        let state = self.core_state.clone();
-        let ui_tx = self.tx.clone();
-        let (core_tx, core_rx) = std::sync::mpsc::channel();
-        spawn_core_event_bridge(core_rx, ui_tx.clone());
-
-        self.runtime.spawn(async move {
-            let result = start_server(cfg, &state, Some(core_tx)).await;
-            let _ = ui_tx
-                .send(UiMsg::ServerStartFinished {
-                    silent,
-                    path: target_path,
-                    result,
-                })
-                .await;
-        });
+        spawn_start_server_bg(&self.runtime, &self.core_state, &self.tx, cfg, silent);
     }
 
     pub fn stop_server_action(&mut self, cx: &mut Context<Self>) {
@@ -915,21 +1317,7 @@ impl MiniserveApp {
     fn spawn_generate_qr_codes(&mut self, urls: Vec<String>) {
         self.qr_request_id = self.qr_request_id.wrapping_add(1);
         let request_id = self.qr_request_id;
-        let tx = self.tx.clone();
-        self.runtime.spawn(async move {
-            let images = tokio::task::spawn_blocking(move || {
-                urls.into_iter()
-                    .map(|url| {
-                        generate_qr_image(&url)
-                            .ok()
-                            .map(|qr| Arc::new(Image::from_bytes(ImageFormat::Png, qr.png_bytes)))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default();
-            let _ = tx.send(UiMsg::QrGenerated { request_id, images }).await;
-        });
+        spawn_generate_qr_codes_bg(&self.runtime, &self.tx, request_id, urls);
     }
 
     pub fn pick_folder(&mut self, cx: &mut Context<Self>) {
@@ -987,12 +1375,26 @@ impl MiniserveApp {
         self.locale = resolve_locale(&self.config.language);
         self.schedule_save(cx);
 
-        if let Some(ref tray) = self.tray {
+        if let Some(ref tray) = *self.tray.borrow() {
             tray.update_texts(
                 text(self.locale, "tray.show"),
                 text(self.locale, "tray.quit"),
             );
         }
+
+        // 同步输入框 placeholder 文案
+        let username_ph = text(self.locale, "config.usernamePlaceholder");
+        self.username_input.update(cx, |s, cx| {
+            s.set_placeholder(username_ph, window, cx);
+        });
+        let password_ph = text(self.locale, "config.passwordPlaceholder");
+        self.password_input.update(cx, |s, cx| {
+            s.set_placeholder(password_ph, window, cx);
+        });
+        let proxy_ph = text(self.locale, "config.proxyPlaceholder");
+        self.proxy_input.update(cx, |s, cx| {
+            s.set_placeholder(proxy_ph, window, cx);
+        });
 
         // 同步下拉选项文案
         let iface_items = interface_options(self.locale);
@@ -1078,7 +1480,7 @@ impl MiniserveApp {
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let _ = tx.send(UiMsg::ClearCopyBadge(idx)).await;
+            let _ = tx.send(UiMsg::ClearCopyBadge { idx, token }).await;
         });
         cx.notify();
     }
@@ -1109,7 +1511,7 @@ impl MiniserveApp {
         self.checking_update = true;
         self.push_log(text(self.locale, "update.checking").to_string());
         cx.notify();
-        self.spawn_check_update(false);
+        spawn_check_update(self.runtime.clone(), self.tx.clone(), false);
     }
 
     fn start_install_update(
@@ -1153,6 +1555,7 @@ impl Render for MiniserveApp {
             .flex()
             .flex_col()
             .bg(app_bg)
+            .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     let mut changed = false;

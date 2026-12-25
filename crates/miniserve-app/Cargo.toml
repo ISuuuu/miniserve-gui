@@ -14,7 +14,7 @@ path = "src/main.rs"
 miniserve-core = { path = "../miniserve-core" }
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 async-channel = "2"
-image = "0.25"
+image = { version = "0.25", default-features = false, features = ["png"] }
 open = "5"
 raw-window-handle = "0.6"
 rfd = "0.18"
@@ -24,7 +24,7 @@ env_logger = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-tray-icon = "0.29"
+tray-icon = { version = "0.29", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }

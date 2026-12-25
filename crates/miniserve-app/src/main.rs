@@ -7,15 +7,156 @@ mod tray;
 mod ui;
 mod window_ctrl;
 
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
+use async_channel::{Receiver, Sender};
 use gpui_kit::*;
 use miniserve_core::autostart;
 use miniserve_core::config::load_config;
+use miniserve_core::i18n::{resolve_locale, text};
 use miniserve_core::state::AppState;
 
-use crate::app::{MiniserveApp, UiMsg};
+use crate::app::{
+    handle_headless_msg, spawn_check_engine, spawn_check_update, ActiveWindow, MiniserveApp,
+    SharedAppSnapshot, SharedTray, UiMsg,
+};
+use crate::tray::TrayController;
+use crate::window_ctrl::{extract_hwnd, show_window};
+
+#[allow(clippy::too_many_arguments)]
+fn open_main_window(
+    cx: &mut App,
+    show: bool,
+    shared: Arc<Mutex<SharedAppSnapshot>>,
+    core_state: Arc<AppState>,
+    runtime: Arc<tokio::runtime::Runtime>,
+    tx: Sender<UiMsg>,
+    is_quitting: Arc<AtomicBool>,
+    tray: SharedTray,
+    active_window: ActiveWindow,
+) {
+    let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("miniserve-gui".into()),
+            ..Default::default()
+        }),
+        show,
+        focus: show,
+        ..Default::default()
+    };
+
+    let active_window_store = active_window.clone();
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        let handle = window.window_handle();
+        let view = cx.new(|cx| {
+            MiniserveApp::new(
+                window,
+                cx,
+                shared,
+                core_state,
+                runtime,
+                tx,
+                is_quitting,
+                tray,
+                active_window,
+            )
+        });
+        if let Ok(mut slot) = active_window_store.lock() {
+            *slot = Some((handle, view.clone()));
+        }
+        view
+    })
+    .detach_and_log_err(cx);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_app_message_loop(
+    cx: &mut App,
+    rx: Receiver<UiMsg>,
+    tx: Sender<UiMsg>,
+    shared: Arc<Mutex<SharedAppSnapshot>>,
+    core_state: Arc<AppState>,
+    runtime: Arc<tokio::runtime::Runtime>,
+    is_quitting: Arc<AtomicBool>,
+    tray: SharedTray,
+    active_window: ActiveWindow,
+) {
+    cx.spawn(async move |cx| {
+        while let Ok(msg) = rx.recv().await {
+            match msg {
+                UiMsg::QuitApp => {
+                    is_quitting.store(true, Ordering::SeqCst);
+                    tray.borrow_mut().take();
+                    let _ = core_state.kill_child();
+                    cx.update(|cx| cx.quit());
+                    break;
+                }
+                UiMsg::ShowWindow => {
+                    let existing = active_window.lock().ok().and_then(|s| s.clone());
+                    let shown = match existing {
+                        Some((handle, _)) => handle
+                            .update(cx, |_, window, _| {
+                                show_window(extract_hwnd(window), window);
+                            })
+                            .is_ok(),
+                        None => false,
+                    };
+                    if !shown {
+                        if let Ok(mut s) = active_window.lock() {
+                            *s = None;
+                        }
+                        let shared = shared.clone();
+                        let core_state = core_state.clone();
+                        let runtime = runtime.clone();
+                        let tx = tx.clone();
+                        let is_quitting = is_quitting.clone();
+                        let tray = tray.clone();
+                        let active_window = active_window.clone();
+                        cx.update(|cx| {
+                            open_main_window(
+                                cx,
+                                true,
+                                shared,
+                                core_state,
+                                runtime,
+                                tx,
+                                is_quitting,
+                                tray,
+                                active_window,
+                            );
+                        });
+                    }
+                }
+                other => {
+                    let existing = active_window.lock().ok().and_then(|s| s.clone());
+                    if let Some((handle, view)) = existing {
+                        let res = handle.update(cx, |_, window, cx| {
+                            view.update(cx, |this, cx| this.handle_msg(other, window, cx))
+                        });
+                        if let Ok(should_quit) = res {
+                            if should_quit {
+                                break;
+                            }
+                            continue;
+                        }
+                        // 窗口已失效，清除句柄
+                        if let Ok(mut s) = active_window.lock() {
+                            *s = None;
+                        }
+                    } else {
+                        handle_headless_msg(other, &shared, &core_state, &runtime, &tx, &tray);
+                    }
+                }
+            }
+        }
+    })
+    .detach();
+}
 
 fn main() {
     // 便携版更新 helper 进程入口：必须在一切 GUI/单实例初始化之前判定
@@ -59,45 +200,74 @@ fn main() {
     );
     let is_quitting = Arc::new(AtomicBool::new(false));
     let silent_launch = is_autostart && config.silent_start;
+    let initial_locale = resolve_locale(&config.language);
+    let autostart_enabled = autostart::is_enabled().unwrap_or(false);
+    let shared = Arc::new(Mutex::new(SharedAppSnapshot::new(
+        config,
+        initial_locale,
+        is_autostart,
+        autostart_enabled,
+    )));
 
     gpui_kit::application()
+        .with_quit_mode(QuitMode::Explicit)
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("miniserve-gui".into()),
-                    ..Default::default()
-                }),
-                show: !silent_launch,
-                focus: !silent_launch,
-                ..Default::default()
+
+            // 初始化系统托盘（应用生命周期内常驻，退出时显式销毁避免残留幽灵图标）
+            let tx_show = tx.clone();
+            let tx_quit = tx.clone();
+            let tray_handle = match TrayController::new(
+                text(initial_locale, "tray.show"),
+                text(initial_locale, "tray.quit"),
+                move || {
+                    let _ = tx_show.send_blocking(UiMsg::ShowWindow);
+                },
+                move || {
+                    let _ = tx_quit.send_blocking(UiMsg::QuitApp);
+                },
+            ) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    log::warn!("系统托盘初始化失败: {e}");
+                    None
+                }
             };
+            let tray: SharedTray = Rc::new(RefCell::new(tray_handle));
+            let active_window: ActiveWindow = Arc::new(Mutex::new(None));
 
-            let core_state = core_state.clone();
-            let runtime = runtime.clone();
-            let tx = tx.clone();
-            let rx = rx.clone();
-            let config = config.clone();
-            let is_quitting = is_quitting.clone();
+            // App 级消息路由（支持 Linux 关窗销毁后继续在后台响应托盘和核心事件）
+            spawn_app_message_loop(
+                cx,
+                rx.clone(),
+                tx.clone(),
+                shared.clone(),
+                core_state.clone(),
+                runtime.clone(),
+                is_quitting.clone(),
+                tray.clone(),
+                active_window.clone(),
+            );
 
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| {
-                    MiniserveApp::new(
-                        window,
-                        cx,
-                        config,
-                        core_state,
-                        runtime,
-                        tx,
-                        rx,
-                        is_autostart,
-                        is_quitting,
-                    )
-                })
-            })
-            .detach_and_log_err(cx);
+            // 一次性后台探测：引擎状态与静默检查更新
+            spawn_check_engine(core_state.clone(), runtime.clone(), tx.clone());
+            spawn_check_update(runtime.clone(), tx.clone(), true);
+
+            // Windows 保持隐藏窗口以复用 HWND；非 Windows 静默启动时暂不创建窗口，点击托盘后再打开
+            let should_open_window = cfg!(windows) || !silent_launch;
+            if should_open_window {
+                open_main_window(
+                    cx,
+                    !silent_launch,
+                    shared.clone(),
+                    core_state.clone(),
+                    runtime.clone(),
+                    tx.clone(),
+                    is_quitting.clone(),
+                    tray.clone(),
+                    active_window.clone(),
+                );
+            }
         });
 }

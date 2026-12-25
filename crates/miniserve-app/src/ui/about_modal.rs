@@ -1,5 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -32,6 +33,8 @@ pub fn render_about_modal(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
     let has_update = app.has_update;
     let available_ver = app.available_update.as_ref().map(|u| u.version.clone());
     let busy = app.checking_update || app.update_downloading;
+    let update_downloading = app.update_downloading;
+    let update_progress = app.update_progress;
     let icon_image = app.app_icon.clone();
 
     div()
@@ -126,6 +129,31 @@ pub fn render_about_modal(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) ->
                                 ),
                         ),
                 )
+                .when(update_downloading, |el| {
+                    let label = match locale {
+                        Locale::ZhCn => format!("正在下载更新 {:.1}%", update_progress),
+                        Locale::En => format!("Downloading update {:.1}%", update_progress),
+                    };
+                    el.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                Progress::new("about-update-progress")
+                                    .small()
+                                    .value(update_progress as f32),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(text_muted)
+                                    .text_center()
+                                    .child(label),
+                            ),
+                    )
+                })
                 .child(
                     div()
                         .flex()

@@ -115,6 +115,11 @@ pub fn current_platform_key(package_type: PackageType) -> String {
     }
 }
 
+/// 格式化 NSIS `/D=` 目录参数（NSIS 要求不得加引号且必须位于命令行末尾）。
+pub fn format_nsis_dir_arg(dir: &Path) -> String {
+    format!("/D={}", dir.display())
+}
+
 /// 比较主版本号（忽略 `v` 前缀与预发布后缀），语义与原前端 `isNewerVersion` 一致。
 pub fn is_newer_version(remote: &str, current: &str) -> bool {
     let clean_remote = remote.trim().trim_start_matches('v').trim();
@@ -327,8 +332,14 @@ pub async fn download_and_install_update(
     if update.signature.is_empty() {
         return Err("SIGNATURE_MISSING".into());
     }
-    let file_bytes = fs::read(temp_file.path()).map_err(|e| format!("READ_TEMP_FAILED:{}", e))?;
-    verify_signature(&file_bytes, &update.signature, UPDATER_PUBKEY_B64)?;
+    let verify_path = temp_file.path().to_path_buf();
+    let signature = update.signature.clone();
+    tokio::task::spawn_blocking(move || {
+        let file_bytes = fs::read(&verify_path).map_err(|e| format!("READ_TEMP_FAILED:{e}"))?;
+        verify_signature(&file_bytes, &signature, UPDATER_PUBKEY_B64)
+    })
+    .await
+    .map_err(|e| format!("READ_TEMP_FAILED:{e}"))??;
     info!("签名验证通过");
 
     let temp_path = temp_file.into_temp_path();
@@ -336,6 +347,7 @@ pub async fn download_and_install_update(
 
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
 
         if crate::utils::is_portable() {
@@ -351,7 +363,8 @@ pub async fn download_and_install_update(
         let mut cmd = Command::new(&temp_path);
         cmd.arg("/S").arg("/R");
         if let Some(dir) = install_dir {
-            cmd.arg(format!("/D={}", dir.display()));
+            // NSIS 要求 /D= 位于参数末尾且不被双引号包裹，故必须使用 raw_arg
+            cmd.raw_arg(format_nsis_dir_arg(&dir));
         }
 
         cmd.spawn()
@@ -368,10 +381,14 @@ pub async fn download_and_install_update(
 
         let (output, relaunch_path) = if source_path.ends_with(".deb") {
             info!("检测到 deb 文件，使用 dpkg 安装...");
-            let output = std::process::Command::new("pkexec")
-                .args(["dpkg", "-i", &source_path])
-                .output()
-                .map_err(|e| format!("PKEXEC_FAILED:{}", e))?;
+            let output = tokio::task::spawn_blocking(move || {
+                std::process::Command::new("pkexec")
+                    .args(["dpkg", "-i", &source_path])
+                    .output()
+                    .map_err(|e| format!("PKEXEC_FAILED:{}", e))
+            })
+            .await
+            .map_err(|e| format!("INSTALL_FAILED:{e}"))??;
             (output, None)
         } else {
             info!("执行 AppImage 替换...");
@@ -405,7 +422,12 @@ pub async fn download_and_install_update(
                 .ok_or("APPIMAGE_NAME_INVALID")?;
             let final_path = target_dir.join(final_name).to_string_lossy().to_string();
 
-            let output = run_pkexec_appimage_replace(&target_path, &source_path, &final_path)?;
+            let final_path_bg = final_path.clone();
+            let output = tokio::task::spawn_blocking(move || {
+                run_pkexec_appimage_replace(&target_path, &source_path, &final_path_bg)
+            })
+            .await
+            .map_err(|e| format!("INSTALL_FAILED:{e}"))??;
             (output, Some(final_path))
         };
 
@@ -447,6 +469,15 @@ pub async fn download_and_install_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_format_nsis_dir_arg() {
+        let dir = Path::new(r"C:\Program Files\miniserve-gui");
+        let arg = format_nsis_dir_arg(dir);
+        assert_eq!(arg, r"/D=C:\Program Files\miniserve-gui");
+        assert!(!arg.starts_with('"'));
+        assert!(!arg.ends_with('"'));
+    }
 
     #[test]
     fn test_is_newer_version() {

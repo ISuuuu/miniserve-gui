@@ -162,6 +162,9 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
                         .child(
                             div()
                                 .relative()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
                                 .child(
                                     Button::new("btn-menu")
                                         .ghost()
@@ -188,6 +191,9 @@ pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl
                                     el.child(deferred(
                                         div()
                                             .id("header-menu-popup")
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
                                             .absolute()
                                             .top(px(34.0))
                                             .right_0()
