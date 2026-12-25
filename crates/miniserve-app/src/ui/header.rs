@@ -1,13 +1,48 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{Disableable, Icon, Sizable};
+use gpui_kit::component::{Disableable, Icon, Sizable, TitleBar};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use miniserve_core::i18n::{text, Locale};
 
-use crate::app::MiniserveApp;
+use crate::app::{handle_linux_window_close, MiniserveApp};
 use crate::ui::theme::{status_badge, Palette};
+
+pub fn render_csd_titlebar(app: &MiniserveApp) -> impl IntoElement {
+    let p = Palette::for_mode(app.is_dark);
+    let app_icon = app.app_icon.clone();
+    let is_quitting = app.is_quitting.clone();
+    let core_state = app.core_state.clone();
+    let tray = app.tray.clone();
+    let active_window = app.active_window.clone();
+
+    TitleBar::new()
+        .bg(p.sidebar_bg)
+        .border_color(p.border)
+        .text_color(p.text_main)
+        .on_close_window(move |_, window, cx| {
+            handle_linux_window_close(&is_quitting, &core_state, &tray, &active_window, cx);
+            window.remove_window();
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .when_some(app_icon, |el, icon| {
+                    el.child(img(icon).size(px(16.0)).rounded(px(3.0)))
+                })
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_main)
+                        .whitespace_nowrap()
+                        .child("miniserve-gui"),
+                ),
+        )
+}
 
 pub fn render_header(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl IntoElement {
     let locale: Locale = app.locale;

@@ -488,6 +488,7 @@ pub struct MiniserveApp {
     pub is_quitting: Arc<AtomicBool>,
     pub window_hwnd: Option<isize>,
     pub tray: SharedTray,
+    pub active_window: ActiveWindow,
     pub app_icon: Option<Arc<Image>>,
     focus_handle: FocusHandle,
 
@@ -583,6 +584,27 @@ fn index_of_option(items: &[SelectOption], value: &str) -> Option<IndexPath> {
         .iter()
         .position(|i| i.value.as_ref() == value)
         .map(IndexPath::new)
+}
+
+fn should_render_csd_titlebar(is_linux: bool, decorations: Decorations) -> bool {
+    is_linux && matches!(decorations, Decorations::Client { .. })
+}
+
+pub(crate) fn handle_linux_window_close(
+    is_quitting: &Arc<AtomicBool>,
+    core_state: &Arc<AppState>,
+    tray: &SharedTray,
+    active_window: &ActiveWindow,
+    cx: &App,
+) {
+    if is_quitting.load(Ordering::SeqCst) {
+        tray.borrow_mut().take();
+        let _ = core_state.kill_child();
+    } else if let Ok(mut slot) = active_window.lock() {
+        if let Some((_, view)) = slot.take() {
+            view.read(cx).sync_to_shared();
+        }
+    }
 }
 
 fn spawn_core_event_bridge(core_rx: std::sync::mpsc::Receiver<AppEvent>, ui_tx: Sender<UiMsg>) {
@@ -694,11 +716,13 @@ impl MiniserveApp {
                 #[cfg(not(windows))]
                 {
                     let _ = window;
-                    if let Ok(mut slot) = active_window_close.lock() {
-                        if let Some((_, view)) = slot.take() {
-                            view.read(cx).sync_to_shared();
-                        }
-                    }
+                    handle_linux_window_close(
+                        &is_quitting_close,
+                        &core_state_close,
+                        &tray_close,
+                        &active_window_close,
+                        cx,
+                    );
                     true
                 }
             }
@@ -849,6 +873,9 @@ impl MiniserveApp {
                 this.on_language_change(value.as_ref(), window, cx);
             },
         ));
+        subs.push(cx.observe_window_appearance(window, |_, _, cx| {
+            cx.notify();
+        }));
 
         Self {
             shared,
@@ -858,6 +885,7 @@ impl MiniserveApp {
             is_quitting,
             window_hwnd,
             tray,
+            active_window,
             app_icon,
             focus_handle,
             config,
@@ -1655,9 +1683,12 @@ impl MiniserveApp {
 }
 
 impl Render for MiniserveApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = ui::theme::Palette::for_mode(self.is_dark);
         let has_overlay = self.path_history_open;
+        let show_csd_titlebar =
+            should_render_csd_titlebar(cfg!(target_os = "linux"), window.window_decorations());
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
 
         div()
             .relative()
@@ -1665,6 +1696,10 @@ impl Render for MiniserveApp {
             .flex()
             .flex_col()
             .bg(p.app_bg)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
@@ -1693,6 +1728,9 @@ impl Render for MiniserveApp {
                     }),
                 )
             })
+            .when(show_csd_titlebar, |el| {
+                el.child(ui::header::render_csd_titlebar(self))
+            })
             .child(ui::header::render_header(self, cx))
             .child(
                 div()
@@ -1701,7 +1739,11 @@ impl Render for MiniserveApp {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .child(ui::config_panel::render_config_panel(self, cx))
+                    .child(ui::config_panel::render_config_panel(
+                        self,
+                        radii.bottom_left,
+                        cx,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1745,6 +1787,38 @@ mod tests {
                 .build()
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn test_should_render_csd_titlebar() {
+        use gpui_kit::{Decorations, Tiling};
+
+        assert!(super::should_render_csd_titlebar(
+            true,
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+        ));
+        assert!(super::should_render_csd_titlebar(
+            true,
+            Decorations::Client {
+                tiling: Tiling::tiled(),
+            },
+        ));
+        assert!(!super::should_render_csd_titlebar(
+            true,
+            Decorations::Server,
+        ));
+        assert!(!super::should_render_csd_titlebar(
+            false,
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+        ));
+        assert!(!super::should_render_csd_titlebar(
+            false,
+            Decorations::Server,
+        ));
     }
 
     #[test]

@@ -50,7 +50,11 @@ fn form_row(label: &'static str, control: impl IntoElement, p: &Palette) -> Div 
         .child(div().flex_1().min_w_0().child(control))
 }
 
-pub fn render_config_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -> impl IntoElement {
+pub fn render_config_panel(
+    app: &MiniserveApp,
+    bottom_left_radius: Pixels,
+    cx: &mut Context<MiniserveApp>,
+) -> impl IntoElement {
     let locale: Locale = app.locale;
     let p = Palette::for_mode(app.is_dark);
 
@@ -88,6 +92,7 @@ pub fn render_config_panel(app: &MiniserveApp, cx: &mut Context<MiniserveApp>) -
         .flex_shrink_0()
         .h_full()
         .bg(p.surface)
+        .rounded_bl(bottom_left_radius)
         .border_r_1()
         .border_color(p.border)
         .flex()

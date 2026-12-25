@@ -207,6 +207,9 @@ pub fn apply_app_theme(is_dark: bool, window: Option<&mut Window>, cx: &mut App)
 
             c.progress_bar = rgb(0x3b82f6).into();
             c.switch = rgb(0x334155).into();
+            c.title_bar = rgb(0x0b1222).into();
+            c.title_bar_border = rgb(0x1e293b).into();
+            c.window_border = rgb(0x334155).into();
         } else {
             c.primary = rgb(0x2563eb).into();
             c.primary_hover = rgb(0x3b82f6).into();
@@ -249,6 +252,9 @@ pub fn apply_app_theme(is_dark: bool, window: Option<&mut Window>, cx: &mut App)
 
             c.progress_bar = rgb(0x2563eb).into();
             c.switch = rgb(0xcbd5e1).into();
+            c.title_bar = rgb(0xf8fafc).into();
+            c.title_bar_border = rgb(0xe2e8f0).into();
+            c.window_border = rgb(0xcbd5e1).into();
         }
     });
 }
