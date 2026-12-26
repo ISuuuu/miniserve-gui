@@ -132,7 +132,8 @@ Section "MainSection" SEC01
     ${EndIf}
     IntOp $R4 $R4 + 1
     ${If} $R4 >= 5
-      Goto copy_exe_done
+      MessageBox MB_OK|MB_ICONSTOP "Failed to write miniserve-gui.exe. Please close any running instances and try again." /SD IDOK
+      Abort "Failed to write miniserve-gui.exe"
     ${EndIf}
     Sleep 500
     Goto copy_exe_loop

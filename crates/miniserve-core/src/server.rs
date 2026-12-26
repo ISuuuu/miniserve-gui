@@ -1,4 +1,5 @@
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -9,7 +10,10 @@ use log::info;
 
 use crate::config::ServerConfig;
 use crate::state::{AppEvent, AppState, EventSender, ServerStatus};
-use crate::utils::{build_miniserve_args, get_engine_path, get_local_ips, validate_config};
+use crate::utils::{
+    build_miniserve_args, build_miniserve_auth_env, get_engine_path, get_local_ips,
+    redact_miniserve_args, validate_config,
+};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -25,6 +29,93 @@ fn is_port_listening(host: &str, port: u16) -> bool {
         .filter_map(|a| TcpStream::connect_timeout(&a, Duration::from_millis(300)).ok())
         .next()
         .is_some()
+}
+
+fn is_port_busy_error(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    #[cfg(windows)]
+    {
+        matches!(
+            err.kind(),
+            ErrorKind::AddrInUse | ErrorKind::PermissionDenied
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        err.kind() == ErrorKind::AddrInUse
+    }
+}
+
+fn try_bind_available(addr: std::net::SocketAddr, port: u16) -> Result<bool, String> {
+    match std::net::TcpListener::bind(addr) {
+        Ok(listener) => {
+            drop(listener);
+            Ok(true)
+        }
+        Err(e) if is_port_busy_error(&e) => {
+            Err(format!("端口 {} 已被占用，请更换端口或停止占用进程", port))
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+fn check_port_available(interfaces: &str, port: u16) -> Result<(), String> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    match interfaces {
+        "::" | "localhost" => {
+            for addr in [
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port),
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+            ] {
+                try_bind_available(addr, port)?;
+            }
+            Ok(())
+        }
+        "0.0.0.0" => {
+            for addr in [
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+            ] {
+                try_bind_available(addr, port)?;
+            }
+            Ok(())
+        }
+        raw => {
+            let trimmed = raw.trim_start_matches('[').trim_end_matches(']');
+            let Ok(ip) = trimmed.parse::<IpAddr>() else {
+                return Ok(());
+            };
+            try_bind_available(SocketAddr::new(ip, port), port)?;
+            let wildcard = match ip {
+                IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
+                IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port),
+            };
+            if let Err(busy_msg) = try_bind_available(wildcard, port) {
+                if is_port_listening(&ip.to_string(), port) {
+                    return Err(busy_msg);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn format_start_failure_message(
+    engine_path: &Path,
+    args: &[String],
+    exit_code: Option<i32>,
+) -> String {
+    let cmd_str = std::iter::once(engine_path.to_string_lossy().to_string())
+        .chain(redact_miniserve_args(args))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "miniserve 启动失败 (exit code: {:?})\n命令: {}\n请查看日志获取详细信息",
+        exit_code, cmd_str
+    )
 }
 
 pub async fn start_server(
@@ -56,14 +147,26 @@ pub async fn start_server(
         return Err("引擎未安装，请先下载".into());
     }
 
+    check_port_available(&config.interfaces, config.port)?;
+
     let args = build_miniserve_args(&config)?;
-    info!("Starting miniserve with args: {:?}", args);
+    let auth_env = build_miniserve_auth_env(&config);
+    let safe_args = redact_miniserve_args(&args);
+    info!(
+        "Starting miniserve with args: {:?} (auth={})",
+        safe_args,
+        auth_env.is_some()
+    );
 
     let mut child = Command::new(&engine_path);
     child
         .args(&args)
+        .env_remove("MINISERVE_AUTH")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(ref auth) = auth_env {
+        child.env("MINISERVE_AUTH", auth);
+    }
 
     #[cfg(windows)]
     {
@@ -223,14 +326,10 @@ pub async fn start_server(
             .try_wait()
             .map_err(|e| e.to_string())?
         {
-            let cmd_str = std::iter::once(engine_path_for_log.to_string_lossy().to_string())
-                .chain(args_for_log)
-                .collect::<Vec<_>>()
-                .join(" ");
-            return Err(format!(
-                "miniserve 启动失败 (exit code: {:?})\n命令: {}\n请查看日志获取详细信息",
+            return Err(format_start_failure_message(
+                &engine_path_for_log,
+                &args_for_log,
                 status.code(),
-                cmd_str
             ));
         }
 
@@ -255,14 +354,10 @@ pub async fn start_server(
         .try_wait()
         .map_err(|e| e.to_string())?
     {
-        let cmd_str = std::iter::once(engine_path_for_log.to_string_lossy().to_string())
-            .chain(args_for_log)
-            .collect::<Vec<_>>()
-            .join(" ");
-        return Err(format!(
-            "miniserve 启动失败 (exit code: {:?})\n命令: {}\n请查看日志获取详细信息",
+        return Err(format_start_failure_message(
+            &engine_path_for_log,
+            &args_for_log,
             status.code(),
-            cmd_str
         ));
     }
 
@@ -364,4 +459,49 @@ pub fn get_server_status(state: &AppState) -> Result<ServerStatus, String> {
         urls,
         port: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_start_failure_message_redacts_password() {
+        let args = vec![
+            "/tmp/share".to_string(),
+            "-p".to_string(),
+            "8080".to_string(),
+            "-a".to_string(),
+            "alice:s3cr3t".to_string(),
+        ];
+        let msg = format_start_failure_message(Path::new("miniserve"), &args, Some(1));
+        assert!(msg.contains("-a ***"));
+        assert!(!msg.contains("s3cr3t"));
+    }
+
+    #[test]
+    fn test_check_port_available_detects_occupied_loopback_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        assert!(check_port_available("127.0.0.1", port).is_err());
+        assert!(check_port_available("0.0.0.0", port).is_err());
+        assert!(check_port_available("::", port).is_err());
+
+        drop(listener);
+        assert!(check_port_available("127.0.0.1", port).is_ok());
+    }
+
+    #[test]
+    fn test_check_port_available_detects_occupied_wildcard_port() {
+        let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        assert!(check_port_available("0.0.0.0", port).is_err());
+        assert!(check_port_available("::", port).is_err());
+        assert!(check_port_available("127.0.0.1", port).is_err());
+
+        drop(listener);
+        assert!(check_port_available("0.0.0.0", port).is_ok());
+    }
 }

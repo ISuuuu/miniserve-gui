@@ -30,6 +30,7 @@ fn normalize_theme(theme: &str) -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ServerConfig {
     pub path: String,
     pub port: u16,
@@ -135,10 +136,37 @@ pub fn save_config_to_path(path: &Path, config: &ServerConfig) -> Result<(), Str
         Some(parent) => parent.join(tmp_name),
         None => Path::new(&tmp_name).to_path_buf(),
     };
-    fs::write(&tmp_path, content).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        e.to_string()
-    })?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let write_result = (|| -> Result<(), String> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp_path)
+                .map_err(|e| e.to_string())?;
+            file.write_all(content.as_bytes())
+                .map_err(|e| e.to_string())?;
+            file.flush().map_err(|e| e.to_string())?;
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if let Err(e) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(&tmp_path, content).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            e.to_string()
+        })?;
+    }
     if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e.to_string());
@@ -375,5 +403,49 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(entries, vec!["config.json".to_string()]);
+    }
+
+    #[test]
+    fn test_config_missing_fields_fallback_to_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let defaults = ServerConfig::default();
+
+        fs::write(
+            &config_path,
+            r#"{"path": "D:\\MyShare", "proxy": "127.0.0.1:7897"}"#,
+        )
+        .unwrap();
+        let partial = load_config_from_path(&config_path).unwrap();
+        assert_eq!(partial.path, "D:\\MyShare");
+        assert_eq!(partial.proxy, "127.0.0.1:7897");
+        assert_eq!(partial.port, defaults.port);
+        assert_eq!(partial.interfaces, defaults.interfaces);
+        assert_eq!(partial.color_scheme, defaults.color_scheme);
+        assert_eq!(partial.title, defaults.title);
+        assert_eq!(partial.compress, defaults.compress);
+        assert_eq!(partial.upload, defaults.upload);
+        assert_eq!(partial.mkdir, defaults.mkdir);
+        assert_eq!(partial.hidden, defaults.hidden);
+
+        fs::write(&config_path, "{}").unwrap();
+        let empty = load_config_from_path(&config_path).unwrap();
+        assert_eq!(empty.path, defaults.path);
+        assert_eq!(empty.port, defaults.port);
+        assert_eq!(empty.interfaces, defaults.interfaces);
+        assert_eq!(empty.language, defaults.language);
+        assert_eq!(empty.theme, defaults.theme);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_save_config_sets_0600_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        save_config_to_path(&config_path, &ServerConfig::default()).unwrap();
+        let mode = fs::metadata(&config_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

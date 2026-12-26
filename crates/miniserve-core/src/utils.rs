@@ -80,10 +80,13 @@ pub fn validate_config(cfg: &ServerConfig) -> Result<(), String> {
         return Err(format!("路径不是文件夹: {}", cfg.path));
     }
 
-    if let (Some(u), Some(p)) = (&cfg.auth_username, &cfg.auth_password) {
-        if (u.is_empty() && !p.is_empty()) || (!u.is_empty() && p.is_empty()) {
-            return Err("用户名和密码必须同时填写或同时留空".into());
-        }
+    let auth_user = cfg.auth_username.as_deref().unwrap_or("");
+    let auth_pass = cfg.auth_password.as_deref().unwrap_or("");
+    if auth_user.is_empty() != auth_pass.is_empty() {
+        return Err("用户名和密码必须同时填写或同时留空".into());
+    }
+    if auth_user.contains(':') {
+        return Err("用户名不能包含冒号 (:)".into());
     }
 
     if !cfg.color_scheme.is_empty() && !VALID_COLOR_SCHEMES.contains(&cfg.color_scheme.as_str()) {
@@ -174,13 +177,6 @@ pub fn build_miniserve_args(cfg: &ServerConfig) -> Result<Vec<String>, String> {
         args.push(cfg.interfaces.clone());
     }
 
-    if let (Some(u), Some(p)) = (&cfg.auth_username, &cfg.auth_password) {
-        if !u.is_empty() && !p.is_empty() {
-            args.push("-a".into());
-            args.push(format!("{}:{}", u, p));
-        }
-    }
-
     if cfg.upload || cfg.mkdir {
         args.push("-u".into());
     }
@@ -214,6 +210,48 @@ pub fn build_miniserve_args(cfg: &ServerConfig) -> Result<Vec<String>, String> {
     args.push("-v".into());
 
     Ok(args)
+}
+
+/// 构造传递给 `MINISERVE_AUTH` 环境变量的认证串（`username:sha256:<hex>`）。
+/// 使用 SHA-256 哈希既可支持密码包含冒号 `:` 等特殊字符，也避免明文密码出现在子进程环境中。
+/// 用户名或密码任一为空时返回 `None`。
+pub fn build_miniserve_auth_env(cfg: &ServerConfig) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    match (&cfg.auth_username, &cfg.auth_password) {
+        (Some(u), Some(p)) if !u.is_empty() && !p.is_empty() => {
+            let digest: String = Sha256::digest(p.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            Some(format!("{}:sha256:{}", u, digest))
+        }
+        _ => None,
+    }
+}
+
+/// 对命令行参数中的敏感认证参数（`-a` / `--auth`）做脱敏，供日志与错误提示使用。
+pub fn redact_miniserve_args(args: &[String]) -> Vec<String> {
+    let mut redacted = Vec::with_capacity(args.len());
+    let mut mask_next = false;
+    for arg in args {
+        if mask_next {
+            redacted.push("***".to_string());
+            mask_next = false;
+            continue;
+        }
+        if arg == "-a" || arg == "--auth" {
+            redacted.push(arg.clone());
+            mask_next = true;
+        } else if arg.starts_with("--auth=") {
+            redacted.push("--auth=***".to_string());
+        } else if arg.starts_with("-a") && arg.len() > 2 {
+            redacted.push("-a***".to_string());
+        } else {
+            redacted.push(arg.clone());
+        }
+    }
+    redacted
 }
 
 fn is_share_root_path(s: &str) -> bool {
@@ -407,5 +445,97 @@ mod tests {
             ..ServerConfig::default()
         };
         assert!(validate_config(&invalid).is_err());
+    }
+
+    #[test]
+    fn test_build_miniserve_args_omits_auth_and_uses_env() {
+        let cfg = ServerConfig {
+            path: "/tmp".to_string(),
+            auth_username: Some("alice".to_string()),
+            auth_password: Some("pa:ss,123".to_string()),
+            ..ServerConfig::default()
+        };
+        let args = build_miniserve_args(&cfg).unwrap();
+        assert!(!args.iter().any(|a| a == "-a" || a == "--auth"));
+        assert!(!args
+            .iter()
+            .any(|a| a.contains("alice") || a.contains("pa:ss,123")));
+        let env_val = build_miniserve_auth_env(&cfg);
+        assert_eq!(
+            env_val.as_deref(),
+            Some("alice:sha256:3d52623a0a3db9a74ec2d519446d5efb9a8c20d8f3f810ad385aa19890fb6207")
+        );
+        assert!(!env_val.unwrap().contains("pa:ss,123"));
+
+        let missing_pass = ServerConfig {
+            auth_username: Some("alice".to_string()),
+            auth_password: None,
+            ..cfg.clone()
+        };
+        assert_eq!(build_miniserve_auth_env(&missing_pass), None);
+
+        let empty_user = ServerConfig {
+            auth_username: Some(String::new()),
+            auth_password: Some("pa:ss,123".to_string()),
+            ..cfg
+        };
+        assert_eq!(build_miniserve_auth_env(&empty_user), None);
+    }
+
+    #[test]
+    fn test_validate_config_auth_rules() {
+        let existing_dir = tempfile::tempdir().unwrap();
+        let base = ServerConfig {
+            path: existing_dir.path().to_string_lossy().to_string(),
+            ..ServerConfig::default()
+        };
+
+        let colon_password = ServerConfig {
+            auth_username: Some("alice".to_string()),
+            auth_password: Some("pa:ss".to_string()),
+            ..base.clone()
+        };
+        assert!(validate_config(&colon_password).is_ok());
+
+        let colon_username = ServerConfig {
+            auth_username: Some("al:ice".to_string()),
+            auth_password: Some("secret".to_string()),
+            ..base.clone()
+        };
+        assert!(validate_config(&colon_username).is_err());
+
+        let only_username = ServerConfig {
+            auth_username: Some("alice".to_string()),
+            auth_password: None,
+            ..base.clone()
+        };
+        assert!(validate_config(&only_username).is_err());
+
+        let only_password = ServerConfig {
+            auth_username: None,
+            auth_password: Some("secret".to_string()),
+            ..base
+        };
+        assert!(validate_config(&only_password).is_err());
+    }
+
+    #[test]
+    fn test_redact_miniserve_args() {
+        let cases = [
+            (
+                vec!["-p", "8080", "-a", "alice:s3cr3t", "-v"],
+                vec!["-p", "8080", "-a", "***", "-v"],
+            ),
+            (vec!["--auth", "alice:s3cr3t"], vec!["--auth", "***"]),
+            (vec!["--auth=alice:s3cr3t"], vec!["--auth=***"]),
+            (vec!["-aalice:s3cr3t"], vec!["-a***"]),
+        ];
+        for (input, expected) in cases {
+            let owned: Vec<String> = input.into_iter().map(String::from).collect();
+            let redacted = redact_miniserve_args(&owned);
+            let exp: Vec<String> = expected.into_iter().map(String::from).collect();
+            assert_eq!(redacted, exp);
+            assert!(!redacted.iter().any(|a| a.contains("s3cr3t")));
+        }
     }
 }

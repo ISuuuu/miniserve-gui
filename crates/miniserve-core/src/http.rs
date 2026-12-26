@@ -15,9 +15,13 @@ pub fn normalize_proxy_url(raw: &str) -> String {
     if s.is_empty() {
         return String::new();
     }
+    if let Some(rest) = s.strip_prefix("socks://") {
+        return format!("socks5://{}", rest);
+    }
     if s.starts_with("http://")
         || s.starts_with("https://")
-        || s.starts_with("socks://")
+        || s.starts_with("socks4://")
+        || s.starts_with("socks4a://")
         || s.starts_with("socks5://")
         || s.starts_with("socks5h://")
     {
@@ -221,11 +225,19 @@ mod tests {
         );
         assert_eq!(
             normalize_proxy_url("socks://127.0.0.1:1080"),
-            "socks://127.0.0.1:1080"
+            "socks5://127.0.0.1:1080"
         );
         assert_eq!(
             normalize_proxy_url("socks://127.0.0.1:1080/"),
-            "socks://127.0.0.1:1080"
+            "socks5://127.0.0.1:1080"
+        );
+        assert_eq!(
+            normalize_proxy_url("socks4://127.0.0.1:1080"),
+            "socks4://127.0.0.1:1080"
+        );
+        assert_eq!(
+            normalize_proxy_url("socks4a://127.0.0.1:1080/"),
+            "socks4a://127.0.0.1:1080"
         );
         assert_eq!(
             normalize_proxy_url("socks5://127.0.0.1:1080"),
@@ -250,7 +262,7 @@ mod tests {
         );
         assert_eq!(
             resolve_proxy("socks://127.0.0.1:7897"),
-            Some("socks://127.0.0.1:7897".into())
+            Some("socks5://127.0.0.1:7897".into())
         );
         assert_eq!(
             resolve_proxy("socks5://127.0.0.1:7897"),
@@ -259,5 +271,26 @@ mod tests {
         assert_eq!(resolve_proxy("direct"), None);
         assert_eq!(resolve_proxy("DIRECT"), None);
         assert_eq!(resolve_proxy("none"), None);
+    }
+
+    #[test]
+    fn test_build_client_accepts_normalized_socks_proxy() {
+        for raw in [
+            "socks://127.0.0.1:1080",
+            "socks4://127.0.0.1:1080",
+            "socks4a://127.0.0.1:1080",
+            "socks5://127.0.0.1:1080",
+            "socks5h://127.0.0.1:1080",
+        ] {
+            let normalized = normalize_proxy_url(raw);
+            assert!(
+                normalized.starts_with("socks4://")
+                    || normalized.starts_with("socks4a://")
+                    || normalized.starts_with("socks5://")
+                    || normalized.starts_with("socks5h://"),
+                "unexpected normalized proxy scheme: {normalized}"
+            );
+            assert!(build_client(Some(&normalized), false).is_ok());
+        }
     }
 }
